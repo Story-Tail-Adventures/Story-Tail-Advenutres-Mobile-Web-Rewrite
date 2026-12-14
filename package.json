@@ -20,6 +20,6 @@
     "supabase:seed-storage": "./supabase/scripts/seed-storage-objects.sh"
   },
   "devDependencies": {
-    "turbo": "^2.11.13"
+    "turbo": "^2.11.14"
   }
 }
