@@ -15,6 +15,7 @@ import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.functions.Functions
 import io.github.jan.supabase.postgrest.Postgrest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -27,8 +28,10 @@ import kotlinx.serialization.json.buildJsonObject
  * Everything the app needs from Supabase Auth.
  *
  * Session persistence and token refresh are supabase-kt's job (SharedPreferences on
- * Android, NSUserDefaults on iOS). When agent accounts land, swap in an
- * EncryptedSharedPreferences-backed session manager — agent sessions reach client PII.
+ * Android, NSUserDefaults on iOS). On Android that file is kept out of backups and
+ * phone-to-phone transfer (androidApp's backup_rules.xml and data_extraction_rules.xml).
+ * It is NOT encrypted at rest on either platform. Agent sessions reach client PII, so a
+ * session manager backed by the Android Keystore and the iOS Keychain is still owed.
  *
  * The web twin is the set of server actions under web/app/(auth)/ plus web/lib/auth/. The
  * rules that MUST hold on both sides are marked below; they are security properties, not
@@ -68,6 +71,7 @@ interface AuthRepository {
     /** How far through authentication this session is. Mirrors the web proxy's gate. */
     fun assurance(): Assurance
 
+    /** Always signs this phone out, even when the server cannot be reached. */
     suspend fun signOut(): Result<Unit>
 }
 
@@ -263,9 +267,19 @@ class SupabaseAuthRepository(private val client: SupabaseClient) : AuthRepositor
         }
     }
 
-    override suspend fun signOut(): Result<Unit> =
-        runCatching { client.auth.signOut() }
+    /**
+     * Tells the server, then clears this phone WHATEVER the server said.
+     *
+     * supabase-kt clears the session only once its logout call has been answered, so with no
+     * network it would leave somebody signed in on a phone they believe is signed out. The
+     * server's half then lasts until it expires. Fails only if this phone could not be
+     * cleared. NonCancellable, so leaving the screen part way cannot skip the clear.
+     */
+    override suspend fun signOut(): Result<Unit> {
+        if (runCatching { client.auth.signOut() }.isSuccess) return Result.success(Unit)
+        return runCatching { withContext(NonCancellable) { client.auth.clearSession() } }
             .recoverCatching { throw AuthErrorException(it.toAuthError()) }
+    }
 
     /**
      * Run [block], and report success unless the failure is one that is safe AND useful to
