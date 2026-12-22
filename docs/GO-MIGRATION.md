@@ -593,8 +593,11 @@ not delete what is already deployed, so step 4 is needed.
 - `render.yaml`: `runtime: go`, `rootDir: webgo`, `buildCommand: go build -o app ./cmd/server`,
   `startCommand: ./app`, `healthCheckPath: /healthz`, `region: virginia`, `plan: starter`,
   `autoDeploy: false`.
-- `deploy.yml` keeps deploying by `commitId` and keeps its guards. Its env-var guard checks the
-  Go names instead of `NEXT_PUBLIC_*`, and its dry run builds Go.
+- `deploy.yml` keeps deploying by `commitId` and keeps its guards, and its dry run builds Go.
+  Its env-var guard was removed on 2026-12-22: checking the names needed a Render key that could
+  read every live secret. The server refuses to start without its required variables instead, and
+  the smoke test checks `SITE_URL`. `RENDER_API_KEY` needs only services Read, deployment
+  information Read and run deployments Run.
 - **Env**: `SITE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `INQUIRY_EMAIL`,
   `AUTH_GOOGLE_ENABLED`, `AUTH_APPLE_ENABLED`, `HOTEL_SEARCH_ENABLED`, `SERPAPI_API_KEY`, plus
   each function's secrets as its area is ported (5.7), `SUPABASE_SERVICE_ROLE_KEY` and
