@@ -1,7 +1,11 @@
 package public
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -250,11 +254,76 @@ func TestJoinSignsUpAndStartsTheSession(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	// Exactly two metadata keys, built from validated fields: handle_new_user trusts them.
-	if got, want := calls[0].Body, `{"email":"jordan@example.com","password":"GreenPastures1","data":{"first_name":"Jordan","last_name":"Hayes"}}`; got != want {
-		t.Errorf("body = %s, want %s", got, want)
+	if want := `{"email":"jordan@example.com","password":"GreenPastures1","data":{"first_name":"Jordan","last_name":"Hayes"},"code_challenge":"`; !strings.HasPrefix(calls[0].Body, want) {
+		t.Errorf("body = %s, want it to start %s", calls[0].Body, want)
 	}
 	if got := calls[0].Query.Get("redirect_to"); got != "http://localhost:8080/auth/callback?next=%2Ftrips%2Fnew%3Fkind%3Dhotel" {
 		t.Errorf("redirect_to = %q", got)
+	}
+}
+
+// The confirmation link comes back to /auth/callback, which finishes only a flow this browser
+// started: so the sign-up sends a challenge, and the browser keeps the verifier it answers to.
+// Both places a person can sign up do this the same way.
+func TestJoinSignUpSendsPKCE(t *testing.T) {
+	s, fake := formSite(t)
+	tmpl := s.template(t, joinSpec)
+	verifier := func(rec *httptest.ResponseRecorder) *http.Cookie {
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == session.VerifierCookie {
+				return c
+			}
+		}
+		return nil
+	}
+
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"a new address": {http.StatusOK, `{"id":"u1","email":"jordan@example.com"}`},
+		// Told apart by nothing, cookies included.
+		"a taken address": {http.StatusUnprocessableEntity, `{"error_code":"user_already_exists"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake.answer(answer.status, answer.body)
+			rec := post(t, s.joinPost(tmpl), "/join", goodJoin())
+			calls := fake.taken()
+			if rec.Code != http.StatusOK || len(calls) != 1 {
+				t.Fatalf("status %d, calls %+v", rec.Code, calls)
+			}
+			var sent struct {
+				Challenge string            `json:"code_challenge"`
+				Method    string            `json:"code_challenge_method"`
+				Data      map[string]string `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(calls[0].Body), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if sent.Method != "s256" || sent.Challenge == "" {
+				t.Fatalf("no PKCE challenge in %s", calls[0].Body)
+			}
+			if len(sent.Data) != 2 {
+				t.Errorf("metadata = %v, want the two names only", sent.Data)
+			}
+			c := verifier(rec)
+			if c == nil {
+				t.Fatal("the browser was not given the verifier, so the emailed link could never finish")
+			}
+			if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Path != "/" || c.MaxAge <= 0 {
+				t.Errorf("verifier cookie = %+v", c)
+			}
+			sum := sha256.Sum256([]byte(c.Value))
+			if got := base64.RawURLEncoding.EncodeToString(sum[:]); got != sent.Challenge {
+				t.Errorf("the challenge does not belong to the verifier in the cookie")
+			}
+		})
+	}
+
+	// A refused sign-up leaves whatever flow the browser already had alone.
+	fake.answer(http.StatusUnprocessableEntity, `{"error_code":"weak_password"}`)
+	if c := verifier(post(t, s.joinPost(tmpl), "/join", goodJoin())); c != nil {
+		t.Errorf("a refused sign-up set a verifier: %+v", c)
 	}
 }
 

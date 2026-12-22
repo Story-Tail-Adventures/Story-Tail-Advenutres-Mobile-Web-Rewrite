@@ -120,7 +120,7 @@ func (a *area) mountRegister(rt *gate.Router) error {
 			switch m.Kind {
 			case web.EmailTaken:
 				// The same answer as success-without-session, on purpose, cookie included.
-				a.keepVerifier(w, p)
+				a.Sessions.KeepVerifier(w, p)
 				show(w, r, http.StatusOK, registerState{confirmEmail: data.Email})
 				return
 			case web.EmailInvalid:
@@ -149,7 +149,7 @@ func (a *area) mountRegister(rt *gate.Router) error {
 			web.SeeOther(w, r, s.next)
 			return
 		}
-		a.keepVerifier(w, p)
+		a.Sessions.KeepVerifier(w, p)
 		show(w, r, http.StatusOK, registerState{confirmEmail: data.Email})
 	}))
 	return nil

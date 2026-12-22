@@ -99,7 +99,7 @@ func (a *area) mountLink(rt *gate.Router) error {
 			web.SeeOther(w, r, "/dashboard")
 			return
 		}
-		a.keepVerifier(w, p)
+		a.Sessions.KeepVerifier(w, p)
 		w.Header().Set("Cache-Control", web.NoStore)
 		http.Redirect(w, r, target, http.StatusSeeOther)
 	}))

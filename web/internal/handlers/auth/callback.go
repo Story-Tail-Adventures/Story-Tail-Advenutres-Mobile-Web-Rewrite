@@ -3,7 +3,6 @@ package auth
 import (
 	"net/http"
 	"net/url"
-	"regexp"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/gate"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
@@ -12,61 +11,9 @@ import (
 )
 
 // The PKCE flows: an emailed link (sign-up, resend, reset, change of address) or an OAuth
-// sign-in starts here with a verifier this browser keeps, and /auth/callback finishes it.
+// sign-in starts here with a verifier this browser keeps (session.KeepVerifier), and
+// /auth/callback finishes it.
 // Ports web/app/auth/callback/route.ts and signInWithProviderAction (web/lib/auth/actions.ts).
-
-// The verifier cookie. HttpOnly, so no script can read it; Lax, so it comes back on the
-// top-level redirect from GoTrue or the provider; an hour, as long as an emailed link lives.
-// One slot: a newer flow replaces an older one, and GoTrue replaces the older email's token
-// too, so the two agree about which link still works.
-const (
-	pkceCookie       = "sta-pkce"
-	securePKCECookie = "__Host-sta-pkce"
-	pkceMaxAge       = 3600
-)
-
-var verifierShape = regexp.MustCompile(`^[0-9a-f]{43,128}$`)
-
-func (a *area) pkceName() string {
-	if a.SecureCookies {
-		return securePKCECookie
-	}
-	return pkceCookie
-}
-
-// keepVerifier stores a flow's verifier in this browser. Call it only once the email or the
-// redirect it belongs to has actually gone out, so a refused request leaves the browser's
-// earlier flow alone.
-func (a *area) keepVerifier(w http.ResponseWriter, p supa.PKCE) {
-	http.SetCookie(w, &http.Cookie{
-		Name: a.pkceName(), Value: p.Verifier, Path: "/", MaxAge: pkceMaxAge,
-		HttpOnly: true, Secure: a.SecureCookies, SameSite: http.SameSiteLaxMode,
-	})
-}
-
-// verifier reads this browser's verifier. It is cleared only after an exchange WORKS: a
-// failed one (a crafted /auth/callback?code=... link, a scanner, a stale code) must not burn
-// the verifier a genuine email link in flight still needs. Reusing a verifier is harmless:
-// each code is tied to its own flow, whose challenge only that flow's verifier answers. A
-// malformed cookie is cleared.
-func (a *area) verifier(w http.ResponseWriter, r *http.Request) string {
-	c, err := r.Cookie(a.pkceName())
-	if err != nil {
-		return ""
-	}
-	if !verifierShape.MatchString(c.Value) {
-		a.clearPKCE(w)
-		return ""
-	}
-	return c.Value
-}
-
-func (a *area) clearPKCE(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name: a.pkceName(), Value: "", Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: a.SecureCookies, SameSite: http.SameSiteLaxMode,
-	})
-}
 
 // The OAuth providers the app offers (web/lib/auth/providers.ts).
 var providerLabel = map[string]string{"google": "Google", "apple": "Apple"}
@@ -111,7 +58,7 @@ func (a *area) mountCallback(rt *gate.Router) error {
 			return
 		}
 		p := supa.NewPKCE()
-		a.keepVerifier(w, p)
+		a.Sessions.KeepVerifier(w, p)
 		// The provider rides on the callback URL so a collision can name it on 2.1.8; GoTrue's
 		// error redirect does not carry it. Not personal data, unlike the address.
 		target := a.Supa.AuthorizeURL(provider, a.callbackURL(postedNext(form), provider), p)
@@ -137,7 +84,7 @@ func (a *area) mountCallback(rt *gate.Router) error {
 
 		exchanged := false
 		if code := q.Get("code"); code != "" && !a.off {
-			verifier := a.verifier(w, r)
+			verifier := a.Sessions.Verifier(w, r)
 			if verifier == "" {
 				// Another browser, or the cookie ran out: the link can only be finished where
 				// it was asked for ("only in the browser you opened them in").
@@ -151,7 +98,7 @@ func (a *area) mountCallback(rt *gate.Router) error {
 						return
 					}
 				} else {
-					a.clearPKCE(w) // spent
+					a.Sessions.ClearVerifier(w) // spent
 					a.Sessions.Start(w, tok)
 					exchanged = true
 				}

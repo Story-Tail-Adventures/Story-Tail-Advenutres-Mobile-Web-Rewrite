@@ -1,22 +1,17 @@
 package public
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf16"
 
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/clientaddr"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/gate"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/handlers/public/search"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/page"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/shell"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/web"
@@ -472,131 +467,53 @@ func (s *site) joinPost(tmpl *page.Template) http.HandlerFunc {
 			return
 		}
 
-		tokens, result := s.signUp(r, in, v.Next)
-		switch result.Kind {
-		case "":
-			if tokens.AccessToken != "" {
-				// Confirmations are off: they are signed in right now.
-				s.Sessions.Start(w, tokens)
-				web.SeeOther(w, r, v.Next)
+		// The confirmation link finishes this PKCE flow in this browser, as /register's does.
+		// SafeNext has already settled next.
+		p := supa.NewPKCE()
+		tok, err := s.Supa.SignUp(r.Context(), in.Email, in.Password,
+			supa.SignUpMetadata{FirstName: in.FirstName, LastName: in.LastName},
+			s.Config.SiteURL+"/auth/callback?next="+url.QueryEscape(v.Next), p, session.Who(r))
+		if err != nil {
+			ae := supa.AsAuthError(err)
+			result := web.MapAuthError(ae.Code, ae.Status)
+			if ae.Retryable {
+				result = web.MapAuthError("", 0) // the auth server could not be reached
+			}
+			if result.Kind == web.EmailTaken {
+				// The same answer as a success without a session, on purpose, cookie included.
+				// See the file comment.
+				s.Sessions.KeepVerifier(w, p)
+				confirm()
 				return
 			}
-			confirm()
-		case web.EmailTaken:
-			// The same state as a success without a session, on purpose. See the file comment.
-			confirm()
-		case web.EmailInvalid:
-			v.Errors.Email = result.Message
-			render(http.StatusUnprocessableEntity)
-		case web.WeakPassword:
-			// GoTrue's policy caught something the rule above did not; it belongs on the
-			// field, and the kind's "See what's needed" link points back at this very form.
-			v.Errors.Password = result.Message
-			render(http.StatusUnprocessableEntity)
-		default:
-			// A sign-up has no "wrong password": that sentence, and its reset-password link,
-			// is sign-in vocabulary. Anything unrecognised is simply "try again".
-			msg := result
-			if result.Kind == web.InvalidCredentials {
-				msg = web.AuthError(web.Unknown)
+			s.Log.Warn("sign-up failed", "code", ae.Code, "status", ae.Status, "retryable", ae.Retryable)
+			switch result.Kind {
+			case web.EmailInvalid:
+				v.Errors.Email = result.Message
+				render(http.StatusUnprocessableEntity)
+			case web.WeakPassword:
+				// GoTrue's policy caught something the rule above did not; it belongs on the
+				// field, and the kind's "See what's needed" link points back at this very form.
+				v.Errors.Password = result.Message
+				render(http.StatusUnprocessableEntity)
+			default:
+				// A sign-up has no "wrong password": that sentence, and its reset-password link,
+				// is sign-in vocabulary. Anything unrecognised is simply "try again".
+				if result.Kind == web.InvalidCredentials {
+					result = web.AuthError(web.Unknown)
+				}
+				v.FormError = &result
+				render(http.StatusServiceUnavailable)
 			}
-			v.FormError = &msg
-			render(http.StatusServiceUnavailable)
+			return
 		}
+		if tok != nil {
+			// Confirmations are off: they are signed in right now.
+			s.Sessions.Start(w, *tok)
+			web.SeeOther(w, r, v.Next)
+			return
+		}
+		s.Sessions.KeepVerifier(w, p)
+		confirm()
 	}
-}
-
-// signUpClient is the client the sign-up call uses. It never follows a redirect, which would
-// copy the apikey to whatever host the Location named. A test replaces it.
-var signUpClient = &http.Client{
-	Timeout:       15 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-// signUpMeta is the account metadata: exactly these two keys. See the file comment.
-type signUpMeta struct {
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
-}
-
-type signUpRequest struct {
-	Email    string     `json:"email"`
-	Password string     `json:"password"`
-	Data     signUpMeta `json:"data"`
-}
-
-// signUpResponse is the part of GoTrue's answer this page reads: the session when
-// confirmations are off, and the error's code when it refused.
-type signUpResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresAt    int64  `json:"expires_at"`
-	Code         string `json:"code"`
-	ErrorCode    string `json:"error_code"`
-}
-
-// signUp creates the account at GoTrue and returns its session, if it came with one, and the
-// message to show (a zero AuthMessage means it worked).
-//
-// This is the one GoTrue call the public area makes, and it is here rather than in
-// internal/supa because that package has no SignUp yet: the auth area builds one in Phase 3,
-// and this collapses into it then. It keeps supa's rules in the meantime: the anon key only,
-// no redirect followed, the visitor's own address and user agent passed on so the advisor's
-// Login activity shows the traveler and not this server, and nothing logged but a code and a
-// status.
-func (s *site) signUp(r *http.Request, in joinInput, next string) (supa.Tokens, web.AuthMessage) {
-	body, err := json.Marshal(signUpRequest{
-		Email:    in.Email,
-		Password: in.Password,
-		Data:     signUpMeta{FirstName: in.FirstName, LastName: in.LastName},
-	})
-	if err != nil {
-		return supa.Tokens{}, web.AuthError(web.Unknown)
-	}
-	// Where the confirmation link lands. SafeNext has already settled next.
-	redirect := s.Config.SiteURL + "/auth/callback?next=" + url.QueryEscape(next)
-	target := s.Config.SupabaseURL + "/auth/v1/signup?redirect_to=" + url.QueryEscape(redirect)
-
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return supa.Tokens{}, web.AuthError(web.Unknown)
-	}
-	req.Header.Set("apikey", s.Config.SupabaseAnonKey)
-	req.Header.Set("Content-Type", "application/json")
-	if ua := r.Header.Get("User-Agent"); ua != "" {
-		req.Header.Set("User-Agent", ua)
-	}
-	if addr, ok := clientaddr.From(r.Header); ok {
-		req.Header.Set("X-Forwarded-For", addr)
-	}
-
-	resp, err := signUpClient.Do(req)
-	if err != nil {
-		// Never the error itself: it carries the URL.
-		s.Log.Warn("sign-up could not reach the auth server")
-		return supa.Tokens{}, web.MapAuthError("", 0)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var out signUpResponse
-	_ = json.Unmarshal(raw, &out) // a body we cannot read is judged by the status alone
-
-	if resp.StatusCode == http.StatusOK {
-		return supa.Tokens{
-			AccessToken:  out.AccessToken,
-			RefreshToken: out.RefreshToken,
-			ExpiresAt:    out.ExpiresAt,
-		}, web.AuthMessage{}
-	}
-	code := out.ErrorCode
-	if code == "" {
-		code = out.Code
-	}
-	mapped := web.MapAuthError(code, resp.StatusCode)
-	if mapped.Kind != web.EmailTaken {
-		s.Log.Warn("sign-up failed", "code", code, "status", resp.StatusCode)
-	}
-	return supa.Tokens{}, mapped
 }
