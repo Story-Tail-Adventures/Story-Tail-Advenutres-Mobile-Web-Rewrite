@@ -10,6 +10,20 @@ Scans TRACKED files only (via `git ls-files`), not the working tree: build artif
 tsconfig.tsbuildinfo are full of Luhn-valid hashes, and they are gitignored precisely
 because they are not source. Scanning the filesystem would fail on local cruft that CI
 would never see.
+
+Two passes over each file:
+  - the plain rule this scan began with: one solid run, or groups of four digits or more with a
+    single space or hyphen between them;
+  - a wider one that also reads dots, commas, line breaks and joined string pieces, but only in
+    the group sizes cards are printed in (CARD_LAYOUTS).
+The self-test holds a copy of the first rule and checks that nothing it reports is ever lost.
+
+What it cannot see: files under SKIP_DIRS and binary files; groups more than MAX_GAP characters
+apart unless they are joined strings (so an HTML entity or a deep indent between groups hides
+one); unusual group sizes with an unusual gap; a card number inside a run of more than 19
+digits; and digits put together by code, which is how a test is meant to build one.
+
+Run: python3 .github/scripts/scan_pan.py [--self-test]
 """
 import pathlib
 import re
@@ -27,10 +41,19 @@ SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml"}
 # Generated from the schema / contract — the content is not hand-authored.
 SKIP_PATHS = {"contracts/ts/types.ts"}  # web/types/supabase.ts went with web/ (Phase 6)
 
-# A run of digits, and how far apart two runs may sit and still be one number. Three characters
-# covers a dot, a slash, a double space, `", "` in a JSON array, and a line break with an indent.
+# The plain rule: one run of 13 to 19 digits, or groups with a single space or hyphen between.
+PLAIN = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+
+# The wider rule: a run of digits, and how far apart two runs may sit and still be one number.
+# Three characters covers a dot, a slash, a double space, `","` in a JSON array, and a line
+# break with a two-space indent.
 DIGIT_RUN = re.compile(r"\d+")
 MAX_GAP = 3
+# Two string pieces joined with a plus, however the plus is spaced or wrapped: `"+"`, `" + "`, a
+# plus at the end of a line (Go, Kotlin) or at the start of the next (JS, Python). One space or
+# hyphen may sit inside the quotes, and a Python prefix letter in front of the second piece.
+JOINED = re.compile(r"""[ -]?["'`]{1,3}\s{0,80}\+\s{0,80}[bfruBFRU]{0,2}["'`]{1,3}[ -]?""")
+MAX_JOIN = 180
 CARD_LAYOUTS = {
     (4, 4, 4, 4), (4, 4, 4, 4, 3),  # most cards, and the 19-digit ones
     (4, 6, 5), (4, 6, 4),           # Amex, Diners Club
@@ -45,14 +68,17 @@ UUID_RE = re.compile(
 )
 
 # The front of a version 7 UUID with its last group cut short, which SQL builds and LIKE
-# patterns use ('0195a2c0-1a00-7000-8000-00000003' || n). No card is printed 8-4-4-4-n.
+# patterns use ('0195a2c0-1a00-7000-8000-00000003' || n). Left in place when what follows the
+# first hyphen is itself a card number in hyphenated groups: see blank_uuid_prefix.
 UUID_PREFIX_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1,11}(?![0-9a-f])", re.I
 )
 
 # Unicode escapes ("\u2022\u2022", "\U00002022"): their digits name a character, not a digit.
 # Four in a row look like four groups of four once a short gap is allowed between groups.
-ESCAPE_RE = re.compile(r"\\(?:U[0-9a-f]{8}|u[0-9a-f]{4})", re.I)
+# The case of the u matters: \U takes eight hex digits and \u takes four, so ignoring case here
+# would blank four digits of whatever follows a short one.
+ESCAPE_RE = re.compile(r"\\(?:U[0-9a-fA-F]{8}|u[0-9a-fA-F]{4})")
 
 # Unsplash photo ids ("photo-1500648767791-00dcc994a43e") carry a 13-digit timestamp
 # followed by a hyphen and a hex hash that may start with digits — a separator-formatted
@@ -99,14 +125,32 @@ def is_migration_timestamp(digits: str) -> bool:
     )
 
 
-def strip_known(text: str) -> str:
-    """Blank out ids, escapes and migration stamps so they cannot form a candidate."""
-    for known in (UUID_RE, UUID_PREFIX_RE, ESCAPE_RE, UNSPLASH_RE):
-        text = known.sub(lambda m: "#" * len(m.group()), text)
+def blank(m: re.Match) -> str:
+    return "#" * len(m.group())
+
+
+def blank_uuid_prefix(m: re.Match) -> str:
+    """Blank the front of a UUID, unless a hyphenated card number starts at its second group."""
+    after_first_group = m.start() + 9
+    for groups in (3, 4):
+        tail = re.compile(r"\d{4}(?:-\d{4}){3}" + (r"-\d{3}" if groups == 4 else "") + r"(?!\d)")
+        card = tail.match(m.string, after_first_group)
+        if card and is_card(card.group().replace("-", "")):
+            return m.group()
+    return blank(m)
+
+
+def strip_ids(text: str) -> str:
+    """Blank out whole UUIDs, Unsplash ids and migration stamps. Both passes start from this."""
+    text = UNSPLASH_RE.sub(blank, UUID_RE.sub(blank, text))
     return MIGRATION_TS_RE.sub(
-        lambda m: "#" * len(m.group()) if is_migration_timestamp(m.group()) else m.group(),
-        text,
+        lambda m: blank(m) if is_migration_timestamp(m.group()) else m.group(), text
     )
+
+
+def strip_for_wide_pass(text: str) -> str:
+    """Also blank what only the wider pass would misread: cut-short UUIDs and escapes."""
+    return ESCAPE_RE.sub(blank, UUID_PREFIX_RE.sub(blank_uuid_prefix, text))
 
 
 def plausible_grouping(groups: list[str], gaps: list[str]) -> bool:
@@ -119,9 +163,9 @@ def plausible_grouping(groups: list[str], gaps: list[str]) -> bool:
     other gap also turns up in ordinary data (coordinates, dates, lists of ids), so there the
     groups must be laid out the way cards are printed.
     """
-    if any(len(group) < 4 for group in groups):
-        return False
-    return all(gap in (" ", "-") for gap in gaps) or tuple(map(len, groups)) in CARD_LAYOUTS
+    if tuple(map(len, groups)) in CARD_LAYOUTS:
+        return True  # asked first: the 19-digit layout ends in a group of three
+    return all(len(group) >= 4 for group in groups) and all(gap in (" ", "-") for gap in gaps)
 
 
 def plausible_pan(digits: str) -> bool:
@@ -150,6 +194,10 @@ def luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+def is_card(digits: str) -> bool:
+    return 13 <= len(digits) <= 19 and plausible_pan(digits) and luhn_ok(digits)
+
+
 # ── Self-test ──────────────────────────────────────────────────────────────────
 #
 # Every carve-out above widens the hole this guard is supposed to close, and a carve-out
@@ -167,6 +215,10 @@ DINERS_38 = "38" + "52" + "000002" + "3237"
 STAMP = "2026" + "0902" + "020243"
 
 
+def with_check_digit(body: str) -> str:
+    return next(body + d for d in "0123456789" if luhn_ok(body + d))
+
+
 def grouped(digits: str, gap: str, *sizes: int) -> str:
     """The digits in groups of the given sizes (fours by default), joined by `gap`."""
     out, at = [], 0
@@ -175,6 +227,10 @@ def grouped(digits: str, gap: str, *sizes: int) -> str:
         at += size
     return gap.join(out)
 
+
+# Nineteen digits, and a sixteen whose second and third groups open the way a version 7 UUID's do.
+NINETEEN = with_check_digit("6011" + "0009" * 3 + "42")
+UUID_LIKE = with_check_digit("4242" + "7242" + "9242" + "424")
 
 SELF_TEST_CAUGHT = [
     (VISA, "the common test Visa"),
@@ -193,6 +249,24 @@ SELF_TEST_CAUGHT = [
     (grouped(VISA, "\n"), "one group to a line"),
     (grouped(VISA, "\n  ", 8, 8), "cut in half over two lines"),
     (grouped(VISA, '"+"', 8, 8), "two joined string pieces"),
+    (grouped(VISA, '" + "', 8, 8), "two joined pieces, spaced the way gofmt writes them"),
+    (grouped(VISA, '" + "'), "four joined pieces"),
+    (grouped(VISA, ' " + "'), "four joined pieces with a space inside the quotes"),
+    (grouped(VISA, '" +\n\t\t"', 8, 8), "joined over a line break, plus first (Go, Kotlin)"),
+    (grouped(VISA, "'\n        + '", 8, 8), "joined over a line break, plus second (JS, Python)"),
+    (grouped(VISA, "' + f'", 8, 8), "joined to a prefixed Python string"),
+    (NINETEEN, "nineteen digits"),
+    (grouped(NINETEEN, " ", 4, 4, 4, 4, 3), "nineteen digits, spaced as printed"),
+    (grouped(NINETEEN, "-", 4, 4, 4, 4, 3), "nineteen digits, hyphenated as printed"),
+    (grouped(NINETEEN, ".", 4, 4, 4, 4, 3), "nineteen digits, dotted as printed"),
+    ("\\u00a0" + VISA, "right after a short escape"),
+    ("\\u00ab" + AMEX, "15 digits right after a short escape"),
+    ("\\u2022" + NINETEEN, "19 digits right after a short escape"),
+    ("\\u2022" + grouped(VISA, " "), "spaced fours right after a short escape"),
+    ("\\u00a0" + grouped(VISA, "-"), "hyphenated fours right after a short escape"),
+    ("\\U0001F4B3" + VISA, "right after a long escape"),
+    ("deadbeef-" + grouped(UUID_LIKE, "-"), "hyphenated fours after a hex word, shaped like a UUID"),
+    ("20261222-" + grouped(UUID_LIKE, "-"), "the same after a date"),
     (grouped(AMEX, ".", 4, 6, 5), "Amex layout with dots"),
     ("2026 " + grouped(VISA, " "), "a year in front must not hide it"),
     (DINERS, "a real 14-digit Diners Club, the length the stamp carve-out uses"),
@@ -219,9 +293,22 @@ SELF_TEST_IGNORED = [
 ]
 
 
-def card_offsets(text: str) -> list[tuple[int, int]]:
-    """(offset, digit count) for everything in the text that reads as a card number."""
-    text = strip_known(text)
+def plain_pass(text: str) -> list[tuple[int, int]]:
+    found = []
+    for m in PLAIN.finditer(text):
+        groups = re.split(r"[ -]", m.group())
+        if all(len(group) >= 4 for group in groups) and is_card("".join(groups)):
+            found.append((m.start(), sum(map(len, groups))))
+    return found
+
+
+def close_enough(gap: str) -> bool:
+    return len(gap) <= MAX_GAP or (
+        len(gap) <= MAX_JOIN and "+" in gap and JOINED.fullmatch(gap) is not None
+    )
+
+
+def wide_pass(text: str) -> list[tuple[int, int]]:
     runs = [(m.start(), m.end()) for m in DIGIT_RUN.finditer(text)]
     found = []
     last_end = 0
@@ -234,23 +321,84 @@ def card_offsets(text: str) -> list[tuple[int, int]]:
         for k in range(i, len(runs)):
             if k > i:
                 gap = text[runs[k - 1][1] : runs[k][0]]
-                if len(gap) > MAX_GAP:
+                if not close_enough(gap):
                     break
                 gaps.append(gap)
             groups.append(text[runs[k][0] : runs[k][1]])
             digits = "".join(groups)
             if len(digits) > 19:
                 break
-            if (
-                len(digits) >= 13
-                and plausible_grouping(groups, gaps)
-                and plausible_pan(digits)
-                and luhn_ok(digits)
-            ):
+            if len(digits) >= 13 and plausible_grouping(groups, gaps) and is_card(digits):
                 found.append((start, len(digits)))
                 last_end = runs[k][1]
                 break
     return found
+
+
+def card_offsets(text: str) -> list[tuple[int, int]]:
+    """(offset, digit count) for everything in the text that reads as a card number."""
+    text = strip_ids(text)
+    return sorted({*plain_pass(text), *wide_pass(strip_for_wide_pass(text))})
+
+
+# ── Never less than before ────────────────────────────────────────────────────
+#
+# OLD RULE, KEPT ONLY TO PROVE WE NEVER CATCH LESS. This is the matcher as it stood before the
+# wider pass was added (commit b09e8626). Nothing but the self-test calls it. Do not tidy it, do
+# not make it share code with the live rule, and do not change it when the live rule changes.
+OLD_CANDIDATE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+OLD_UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+OLD_UNSPLASH = re.compile(r"\bphoto-\d{10,13}-[0-9a-f]{12}\b", re.I)
+OLD_STAMP = re.compile(
+    r"(?<!\d)20\d\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?!\d)"
+)
+
+
+def old_rule(text: str) -> bool:
+    for line in text.splitlines():
+        for known in (OLD_UUID, OLD_UNSPLASH, OLD_STAMP):
+            line = known.sub(lambda m: "#" * len(m.group()), line)
+        for m in OLD_CANDIDATE.finditer(line):
+            groups = re.split(r"[ -]", m.group())
+            digits = "".join(groups)
+            doubled = [int(d) * (1 + i % 2) for i, d in enumerate(reversed(digits))]
+            if (
+                all(len(group) >= 4 for group in groups)
+                and len(set(digits)) >= 2
+                and sum(n - 9 if n > 9 else n for n in doubled) % 10 == 0
+            ):
+                return True
+    return False
+
+
+def never_less_cases() -> list[str]:
+    """Card numbers of every length and layout, behind and between things that get blanked."""
+    layouts = {
+        13: [(13,), (4, 4, 5)],
+        14: [(14,), (4, 6, 4)],
+        15: [(15,), (4, 6, 5)],
+        16: [(16,), (4, 4, 4, 4), (8, 8), (4, 4, 8), (6, 10)],
+        19: [(19,), (4, 4, 4, 4, 3), (6, 13), (4, 4, 4, 7)],
+    }
+    backslash = chr(92)
+    fronts = ["", "x", "2026 ", "20261222-", "deadbeef-", "abcdefab-", "DEADBEEF-", "0195a2c0-1a00-"]
+    fronts += [backslash + e for e in ("u00ab", "u00a0", "u2022", "u4242", "u4242 ", "U0001F4B3")]
+    backs = ["", "x", "-9abc-1", " 2026", '"']
+    cases = [text for text, _ in SELF_TEST_CAUGHT + SELF_TEST_IGNORED]
+    for length, sizes in layouts.items():
+        for lead in ("3", "4", "42", "5"):
+            # A second group opening 7 and a third opening 9 is what a version 7 UUID looks like.
+            for middle in ("0", "2718281", "7182981", "0007000800000000"):
+                body = (lead * 4)[:4] + middle * 4
+                digits = with_check_digit(body[: length - 1])
+                cases += [
+                    front + grouped(digits, gap, *layout) + back
+                    for layout in sizes
+                    for gap in (" ", "-", ".", '" + "')
+                    for front in fronts
+                    for back in backs
+                ]
+    return cases
 
 
 def self_test() -> int:
@@ -267,6 +415,16 @@ def self_test() -> int:
         if card_offsets(text):
             failures.append(f"FALSE+  {why}: {text!r} was reported and should not be")
 
+    cases = never_less_cases()
+    before = [text for text in cases if old_rule(text)]
+    lost = [text for text in before if not card_offsets(text)]
+    if lost:
+        # Digits hidden, so a failure does not print a card-shaped value into a public log.
+        shape = re.sub(r"\d", "9", lost[0])
+        failures.append(f"LOST    {len(lost)} case(s) the old rule reported, such as {shape!r}")
+    if len(before) < 500:
+        failures.append(f"the old-rule comparison only had {len(before)} cases to compare")
+
     if failures:
         print("::error::scan_pan self-test failed — the guard does not do what it claims.")
         for f in failures:
@@ -274,7 +432,8 @@ def self_test() -> int:
         return 1
     print(
         f"scan_pan self-test OK — {len(SELF_TEST_CAUGHT)} caught, "
-        f"{len(SELF_TEST_IGNORED)} correctly ignored."
+        f"{len(SELF_TEST_IGNORED)} correctly ignored, "
+        f"all {len(before)} old-rule catches kept."
     )
     return 0
 
