@@ -173,6 +173,8 @@ func (a *area) mountThread(rt *gate.Router) error {
 			if out.Status == http.StatusServiceUnavailable {
 				msg = ThreadMessages.SendFailed
 			}
+			// A card number is the one thing that does not ride back.
+			msg = web.RefusedDraft(msg, ThreadMessages.SendFailed, &body)
 			show(w, r, v, tripID, out.Status, body, msg)
 		default:
 			web.SeeOther(w, r, "/trips/"+tripID+"/messages")

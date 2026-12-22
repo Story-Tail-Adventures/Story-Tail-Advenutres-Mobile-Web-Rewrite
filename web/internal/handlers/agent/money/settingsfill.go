@@ -354,7 +354,7 @@ func fillTimeOff(doc *page.Doc, a availabilityView, rend settingsRender) {
 	// The default words wait in the box even while the reply is off, ready to turn on.
 	text := rend.drafted("autoReplyText", firstOf(block.AutoReplyText, defaultAutoReply))
 	doc.Text("away-reply-text", text)
-	if on && end != "" {
+	if on && end != "" && text != "" {
 		doc.Text("away-reply-preview", autoReplyPreviewLine(autoReplyPreview(text, end)))
 	} else {
 		doc.Remove("away-reply-preview")

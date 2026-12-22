@@ -557,6 +557,10 @@ from one network address gets a calm "Please try again a little later".
 > changes the milestone. Only the advisor marks a payment paid (§3.6.5), once it is checked
 > with the supplier. The message is sent through `trip-message`, the same audited path as any
 > client message, so no new write path is added.
+> If the note does not send, the page says so: *"That didn't send. Try again in a moment, or
+> message Gyasi."* when the service is down, and *"That note didn't send. Please message your
+> advisor to let them know you've paid."* when it was refused (for example, a label with a long
+> number in it).
 
 #### 2.2.4 Itinerary Viewer (Day-by-Day)
 **Purpose:** Present the trip itinerary in the brand-aligned, day-by-day format.
@@ -3725,6 +3729,10 @@ Preferences (3.12.3).
 >   sent to the web. A web notification already answered elsewhere is the advisor's to swipe.
 > - **An archived advisor is told nothing**, as they can read nothing.
 > - **A card number a client types** shows in a notification as "•••• 4242" only.
+> - **A refused card number is never drawn back (web).** When a message, internal note,
+>   automatic reply (§3.12) or lead note (§2.0.12, §3.8) does not send and holds what looks like
+>   a card number, the page comes back with a kind note and that box empty. Any other draft that
+>   does not send stays in the box.
 >
 > **Built (Android, Stage 3b PR 2).** FCM carries only the thread id and a count; the phone
 > reads the name, trip and first line over its own session (fetch on receipt), and falls back

@@ -83,6 +83,12 @@ func (a *app) saveSettings(w http.ResponseWriter, r *http.Request) {
 	away := readAway(r.URL.Query().Get("away"))
 
 	refuse := func(field, message string) {
+		if op == "save_time_off" {
+			reply, label := form.Get("autoReplyText"), form.Get("label")
+			message = web.RefusedDraft(message, "", &reply, &label)
+			form.Set("autoReplyText", reply)
+			form.Set("label", label)
+		}
 		a.renderSettings(w, r, v, settingsRender{
 			tab: tab, away: away, message: message, field: field,
 			draft: form, status: http.StatusUnprocessableEntity,

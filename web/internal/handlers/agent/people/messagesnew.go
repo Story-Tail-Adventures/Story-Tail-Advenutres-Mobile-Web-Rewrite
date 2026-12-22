@@ -192,6 +192,7 @@ func (a *app) postNewMessage(w http.ResponseWriter, r *http.Request) {
 	body := f.Get("body")
 	id := draftID(f, body, false)
 	again := func(msg string, status int) {
+		msg = web.RefusedDraft(msg, msgSendFailed, &body)
 		a.renderNewMessage(w, r, v, m, msgState{Error: msg, Body: body, MessageID: id}, status)
 	}
 	if jsTrim(body) == "" {
