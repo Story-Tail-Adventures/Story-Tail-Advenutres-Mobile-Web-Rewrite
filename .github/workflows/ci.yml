@@ -1,9 +1,9 @@
 # Story-Tail Adventures — CI
 #
 # Everything here runs against a throwaway local stack, so the PR workflow needs ZERO
-# secrets. That is deliberate; keep it that way. The only secret in GitHub is the deploy
-# workflow's Render key. The app's own secrets live in Render's environment (render.yaml
-# lists the names) and never enter GitHub.
+# secrets. That is deliberate; keep it that way. The only secret these workflows read is the
+# Render key, in deploy.yml. The app's own secrets live in Render's environment (render.yaml
+# lists the names).
 name: CI
 
 on:
@@ -105,9 +105,9 @@ jobs:
       - name: No card-data columns in SQL
         run: python3 .github/scripts/scan_card_columns.py
 
-      # The same rule for the code: Go struct fields and tags, Kotlin properties, and the
-      # API contract's property names.
-      - name: No card-data fields in Go, Kotlin or the contract
+      # The same rule for the code: Go struct fields and tags, Kotlin properties, string keys in
+      # both, the inputs in web/pages, and the API contract's property names.
+      - name: No card-data fields in Go, Kotlin, the pages or the contract
         run: python3 .github/scripts/scan_card_fields.py
 
       - name: No credentials in the tree

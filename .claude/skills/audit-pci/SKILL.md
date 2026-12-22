@@ -1,6 +1,6 @@
 ---
 name: audit-pci
-description: Verify a code change keeps card data out of the app, so there is nothing in it to assess for PCI DSS. Since 2026-10-16 the app holds no cardholder data at all (no vault, no Stripe); clients pay suppliers through advisor-entered https pay links. Checks the Go service, the Kotlin app, SQL and the API contract for card numbers being accepted, stored, logged or displayed, plus the pay-link guards (https only, advisor-only writes, audited) and Travefy-invoice/billing creep. Triggers on "audit PCI", "is this PCI safe?", or after any change touching payment_milestone, pay links, messages that may carry card numbers, or anything card-adjacent.
+description: Verify a code change keeps card data out of the app. Since 2026-10-16 the app holds no cardholder data at all (no vault, no Stripe); clients pay suppliers through advisor-entered https pay links. Checks the Go service, the Kotlin app, SQL and the API contract for card numbers being accepted, stored, logged or displayed, plus the pay-link guards (https only, advisor-only writes, audited) and Travefy-invoice/billing creep. Triggers on "audit PCI", "is this PCI safe?", or after any change touching payment_milestone, pay links, messages that may carry card numbers, or anything card-adjacent.
 ---
 
 # audit-pci
@@ -12,19 +12,23 @@ never accepts, stores, logs or displays a card number. There is no card vault an
 vendor. Clients pay each supplier through a pay link on the payment milestone: the supplier's own
 page, or a Travefy invoice that carries supplier cost only.
 
-With no card channel there is nothing in the app to assess. One card field changes that, and the
-closer card numbers come to our own systems, the heavier the work gets. PCI SSC FAQs 1291 to 1293
-and 1443 sort it this way:
+With no card channel, there is nothing in the app to assess today (our reading; confirm with the
+card processor). One card field would change that. How a card would be taken points to a form:
 
-| How a card would be taken | Form it points to |
-|---|---|
-| Redirect to a processor's page, or the processor's own iframe | SAQ A |
-| A form our page builds with script, or posts straight to the processor | SAQ A-EP |
-| Card numbers touch our own systems, a vault of our own included | SAQ D |
+| How a card would be taken | Form it points to | Where that comes from |
+|---|---|---|
+| Redirect to a processor's page, or the processor's own iframe | SAQ A | PCI SSC FAQs 1291 and 1292 |
+| A form our page builds with script, or posts straight to the processor | SAQ A-EP | PCI SSC FAQs 1291 to 1293 |
+| Card numbers touch our own systems, a vault of our own included | SAQ D | Our reading; confirm with the card processor |
 
-Those FAQs are older than PCI DSS v4.0.1, and SAQ A changed in 2025, so read the current pages before
-planning anything. The acquirer or the card brands decide which form applies. Never tell anyone the business "is SAQ
-A": today it takes no cards in the app, and nothing has been filed for it.
+What the FAQs do say about that last row: a merchant that stores, processes or transmits card
+numbers on its own systems cannot use SAQ A, and every form except SAQ D is for less complex
+setups (FAQ 1443).
+
+FAQs 1291 to 1293 date from 2014 and 2015, before PCI DSS v4.0.1, and SAQ A changed in 2025, so
+read the current pages before planning anything. PCI SSC tells merchants to confirm the right form
+with their acquirer or the card brands. Never tell anyone the business "is SAQ A": the app takes
+no cards today, and this repo records no filing or assessment. Confirm with the owner.
 
 ## When to use
 
@@ -46,8 +50,10 @@ does not, the path moved: fix this skill, because a check that reads nothing is 
      python3 .github/scripts/$s.py --self-test && python3 .github/scripts/$s.py || echo "FAILED $s"
    done
    ```
-   - `scan_card_columns.py`: column names in every SQL file under `supabase/`.
-   - `scan_card_fields.py`: Go struct fields and tags, Kotlin properties, contract properties.
+   - `scan_card_columns.py`: column names and card tables in every SQL file under `supabase/`.
+   - `scan_card_fields.py`: Go struct fields and tags, Kotlin properties, string keys in both,
+     input names in `web/pages`, contract properties.
+   - Each script's header lists what it cannot see. Read the change for those by eye.
    - `scan_pan.py`: Luhn-valid numbers in tracked files. It skips `docs/`, `design/`, `.claude/`
      and `.github/`.
    - If the change adds to an `ALLOWED` or `FIXTURES` list in one of these, read why. A name that
@@ -65,7 +71,8 @@ does not, the path moved: fix this skill, because a check that reads nothing is 
    Anything else is a defect. Old migrations still name the tables they later drop, so for SQL
    read only the migrations this change adds.
 
-3. **No card form.** The scans read declarations, not page markup.
+3. **No card form.** `scan_card_fields.py` reads the pages in `web/pages`. This also covers markup
+   written inside Go, which it does not.
    ```bash
    grep -rniE 'autocomplete="cc-|(name|id)="[^"]*(card[_-]?(num|no|exp|holder)|cvv|cvc|security[_-]?code)' \
      --include="*.html" --include="*.go" web/pages web/internal
@@ -96,9 +103,15 @@ does not, the path moved: fix this skill, because a check that reads nothing is 
    `api/fn/emailinbox` (one) and `AgentNotifications.kt` (two). A new way out for message text
    needs one too.
 
-   Know the limit: `tripmessage` keeps an in-app message as the traveler typed it (see the header
-   of `web/internal/api/fn/tripmessage/tripmessage.go`). Do not report "no card number can be
-   stored" as a pass. Report this as an open point until it changes.
+   The stored message has its own rule (owner's ruling, 2026-12-22): a message that holds a card
+   number is refused with a kind note, and numbers already stored are masked. Confirm the message
+   send path rejects a card-shaped body and that `message.body` carries a database CHECK. If either
+   is missing on the branch you are auditing, that is a finding.
+   ```bash
+   grep -rnE "carddigits\.|HasCardNumber" --include="*.go" web/internal/api/fn/tripmessage
+   grep -rnE "text_has_card_digits\(.*body" supabase/migrations
+   ```
+   The second one matches lead messages too. Look for a CHECK on the `message` table.
 
 6. **Pay links stay safe.**
    ```bash
@@ -136,14 +149,14 @@ does not, the path moved: fix this skill, because a check that reads nothing is 
    Read what each new line passes. An error's type or a short code is fine. A decode error printed
    whole can quote the text it failed on, which is why the function-reply logs print `%T`.
 
-10. **Report.** Use PASS, FAIL or OPEN on each line, with the file and line for anything not PASS.
+10. **Report.** Use PASS or FAIL on each line, with the file and line for anything not PASS.
     ```
     PCI scope audit, <date>, <commit>
     1. Scans and self-tests
     2. No card tables or SDKs
     3. No card form
     4. Payment and lead text refuses card numbers (Go + SQL)
-    5. Message text masked on the way out (push, email, phone)
+    5. Message text masked on the way out (push, email, phone), refused on the way in (Go + SQL)
     6. Pay links: https only, advisor-only, audited, host shown
     7. Tests
     8. No client billing
