@@ -168,6 +168,13 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+      # go-imap and htmlx are pinned to a version somebody read. Without this, a bump that
+      # touches only go.mod and go.sum goes green with the review doc left behind.
+      - name: Reviewed libraries match their security reviews
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 .github/scripts/check_pins.py
+          python3 .github/scripts/check_pins.py --self-test
       - run: go mod verify
       - run: go vet ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...

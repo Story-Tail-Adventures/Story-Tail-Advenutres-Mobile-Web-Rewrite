@@ -14,11 +14,10 @@ version: 2
 updates:
   # ── npm: the WHOLE workspace, from the root ──────────────────────────────────────
   #
-  # `/` and not `/web`, which is what this file said before and would never have worked:
-  # web/ and contracts/ are npm workspaces (see the root package.json) and the only
+  # `/` because contracts/ is an npm workspace (see the root package.json) and the only
   # package-lock.json is at the repo root. Dependabot resolves a workspace tree from the
-  # directory holding the lockfile, so pointing it at web/ gives it a manifest with no lock
-  # to update. Rooting it here covers root, web/ and contracts/ in one go.
+  # directory holding the lockfile. What is left here is build tooling: turbo at the root and
+  # the type generators in contracts/. web/ is Go and has its own entry below.
   - package-ecosystem: npm
     directory: "/"
     schedule:
@@ -29,36 +28,12 @@ updates:
       prefix: "chore(deps)"
       prefix-development: "chore(deps-dev)"
     groups:
-      # MUI and emotion move together, majors included: @mui/material, @mui/material-nextjs
-      # and @mui/system are released in lockstep, and two emotion copies would mean two
-      # theme contexts. Listed BEFORE npm-minor-and-patch because a dependency joins the
-      # first group that matches it.
-      #
-      # This PR will fail CI on purpose: check_mui_lockstep.py notices that the design
-      # prototype (design/mui-vendor/, not watched by Dependabot) is now behind, and prints
-      # the command that rebuilds it. Run that on the Dependabot branch before merging.
-      mui-stack:
-        applies-to: version-updates
-        patterns:
-          - "@mui/*"
-          - "@emotion/*"
       # One PR for the safe stuff. Every PR costs a 7-job CI run, and a dozen separate
       # patch bumps is a dozen of them for no extra information.
-      #
-      # @supabase/ssr is kept OUT of this group. It is 0.x, where a "minor" bump is the
-      # breaking position (0.12.0 rewrote the auth-cookie encoding), it is vi.mock'ed in the
-      # tests, and no CI job exercises a real sign-in. Inside the group it held a dozen safe
-      # updates hostage for weeks (#22, #93). On its own it gets its own PR, to be upgraded
-      # deliberately with a browser sign-in check.
       npm-minor-and-patch:
         applies-to: version-updates
         update-types: [minor, patch]
-        exclude-patterns:
-          - "@supabase/ssr"
-      # No group for majors, deliberately: anything not matched by a group gets its own PR,
-      # and Next, React and Tailwind majors are each their own migration in this repo rather
-      # than something to review in a bundle. Adding an `npm-major` group here would do the
-      # opposite of what that sentence wants.
+      # No group for majors, deliberately: anything not matched by a group gets its own PR.
 
   # ── Gradle: the mobile module ────────────────────────────────────────────────────
   #
@@ -99,9 +74,18 @@ updates:
           - "org.jetbrains.compose*"
           - "io.github.jan-tennert.supabase*"
           - "com.android.tools.build*"
+      # The toolchain list again, as exclusions. Without them this group picked up Kotlin and
+      # Compose bumps too (PR #255), which split the toolchain across two PRs and held two
+      # dozen routine updates behind one that could not build. Keep the two lists the same.
       gradle-minor-and-patch:
         applies-to: version-updates
         update-types: [minor, patch]
+        exclude-patterns:
+          - "org.jetbrains.kotlin*"
+          - "org.jetbrains.kotlinx*"
+          - "org.jetbrains.compose*"
+          - "io.github.jan-tennert.supabase*"
+          - "com.android.tools.build*"
 
   # ── Go: the web app and API in web/ ───────────────────────────────────────────
   #
@@ -123,12 +107,18 @@ updates:
         update-types: [minor, patch]
         exclude-patterns:
           - "github.com/mdigger/htmlx"
+          # Pinned to a beta that was read line by line. A bump waits until the tag is two
+          # weeks old and its diff has been read, and it updates the version and hash in
+          # docs/IMAP-Go-Library-Security-Review.md (sections 5 and 6) in the same PR.
+          # .github/scripts/check_pins.py fails CI when the two disagree.
+          - "github.com/emersion/go-imap/v2"
 
   # ── GitHub Actions ───────────────────────────────────────────────────────────────
   #
-  # The workflows pin actions by major tag (actions/checkout@v5, and so on). Worth watching:
-  # a pinned action going stale is how a supply-chain fix gets missed, and the CI and deploy
-  # workflows are the only things in this repo that hold secrets.
+  # The workflows pin each action to a full commit SHA, with the tag beside it as a comment,
+  # because a tag can be moved and a commit cannot. Dependabot updates both together. Worth
+  # watching: a pinned action going stale is how a supply-chain fix gets missed, and the
+  # deploy workflow holds the Render key.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
