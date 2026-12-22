@@ -3793,6 +3793,10 @@ Preferences (3.12.3).
 >   hole reads as a broken number (the same rule as §3.2.1's dropped deltas).
 > - **Every report's Export downloads that report's own table as CSV**, for the period on
 >   screen, and writes an `audit_event` row. It does not jump to the Export Center.
+> - **A download starts only from one of our own pages** (amended 2026-12-22, this section and
+>   §3.7.2): the Export buttons and the Export Center's form. A typed address, a bookmark or a
+>   link in an email gets a short note that points to the Export button, and nothing is
+>   exported or recorded.
 > - **Trip-grain reports count the advisor's own trips, not archived ones**; the
 >   ledger-grain ones follow the ledger. Money is USD only (BRD §3), so no report scopes or
 >   labels by currency beyond the one code.
