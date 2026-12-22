@@ -111,7 +111,11 @@ updates:
           # weeks old and its diff has been read, and it updates the version and hash in
           # docs/IMAP-Go-Library-Security-Review.md (sections 5 and 6) in the same PR.
           # .github/scripts/check_pins.py fails CI when the two disagree.
+          # go-message and go-sasl are pinned by the same rule (section 5) and wait the same way
+          # (section 6).
           - "github.com/emersion/go-imap/v2"
+          - "github.com/emersion/go-message"
+          - "github.com/emersion/go-sasl"
 
   # ── GitHub Actions ───────────────────────────────────────────────────────────────
   #

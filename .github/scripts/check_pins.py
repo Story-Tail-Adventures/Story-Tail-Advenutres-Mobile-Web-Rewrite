@@ -8,12 +8,19 @@ green on its own. This compares the two sides:
 
   docs/IMAP-Go-Library-Security-Review.md   the "Pin exactly" rule: go-imap's version and its
                                             go.sum hash, plus go-message and go-sasl
-  docs/HTMLX-Library-Security-Review.md     the "Pin by commit" rule: htmlx's version
+  docs/HTMLX-Library-Security-Review.md     the "Pin by commit" rule: htmlx's version and both
+                                            of its go.sum hashes
+
+What it cannot see: a changed go.sum hash for go-message or go-sasl, or for go-imap's go.mod
+file, because the IMAP review does not record those. `go mod verify` and the Go checksum database
+stand behind them.
 
 To take a bump: read the diff, update the pin in the review doc, and move go.mod in the same PR.
 
 Run: python3 .github/scripts/check_pins.py [--self-test]
 """
+from __future__ import annotations
+
 import pathlib
 import re
 import sys
@@ -37,7 +44,8 @@ def rule(doc: str, title: str) -> str | None:
 
 def check(files: dict[str, str]) -> list[str]:
     problems: list[str] = []
-    pins: list[tuple[str, str, str, str | None]] = []  # doc, module, version, hash
+    # doc, module, version, and the go.sum hashes the doc records by go.sum's own version text
+    pins: list[tuple[str, str, str, dict[str, str]]] = []
 
     for doc, title, modules in (
         (IMAP_DOC, "Pin exactly", IMAP_MODULES),
@@ -52,13 +60,20 @@ def check(files: dict[str, str]) -> list[str]:
             if not version:
                 problems.append(f'{doc}: the "{title}" rule gives no version for {module}.')
                 continue
-            recorded = None
-            if module == IMAP:
+            recorded = {}
+            if module in (IMAP, HTMLX):
                 m = re.search(r"`go\.sum`\s+records\s+`(h1:[^`]+)`", text)
-                if not m:
+                if m:
+                    recorded[version[1]] = m[1]
+                else:
                     problems.append(f"{doc}: no go.sum hash recorded for {module}.")
-                recorded = m.group(1) if m else None
-            pins.append((doc, module, version.group(1), recorded))
+            if module == HTMLX:
+                m = re.search(r"`(h1:[^`]+)`\s+for\s+its\s+`go\.mod`", text)
+                if m:
+                    recorded[version[1] + "/go.mod"] = m[1]
+                else:
+                    problems.append(f"{doc}: no go.sum hash recorded for {module}'s go.mod.")
+            pins.append((doc, module, version[1], recorded))
 
     go_mod = re.sub(r"//[^\n]*", "", files[GO_MOD])
     for doc, module, version, recorded in pins:
@@ -74,7 +89,7 @@ def check(files: dict[str, str]) -> list[str]:
         sums = re.findall(rf"^{name} (v\S+) (h1:\S+)$", files[GO_SUM], re.M)
         if [v for v, _ in sums if not v.endswith("/go.mod")] != [version]:
             problems.append(f"{module}: {GO_SUM} does not hold {version} and only that version.")
-        elif recorded and (version, recorded) not in sums:
+        elif not set(recorded.items()) <= set(sums):
             problems.append(f"{module}: the {GO_SUM} hash is not the one {doc} records.")
     return problems
 
@@ -82,13 +97,19 @@ def check(files: dict[str, str]) -> list[str]:
 def self_test(files: dict[str, str]) -> int:
     """Break one thing at a time in memory. Each break must be reported."""
     imap = re.search(rf"{re.escape(IMAP)} (v\S+) (h1:\S+)", files[GO_SUM])
-    htmlx = re.search(rf"{re.escape(HTMLX)} (v\S+)", files[GO_MOD])
-    assert imap and htmlx
+    htmlx = re.search(rf"{re.escape(HTMLX)} (v\S+) (h1:\S+)", files[GO_SUM])
+    htmlx_mod = re.search(rf"{re.escape(HTMLX)} v\S+/go\.mod (h1:\S+)", files[GO_SUM])
+    assert imap and htmlx and htmlx_mod
+    other_hash = "h1:" + "A" * 43 + "="
     breaks = [
         ("go-imap bumped in go.mod", GO_MOD, f"{IMAP} {imap[1]}", f"{IMAP} v2.0.0-beta.99"),
         ("htmlx bumped in go.mod", GO_MOD, f"{HTMLX} {htmlx[1]}", f"{HTMLX} v1.0.9"),
         ("go-imap bumped in go.sum", GO_SUM, f"{IMAP} {imap[1]} ", f"{IMAP} v2.0.0-beta.99 "),
-        ("go-imap hash changed", GO_SUM, imap[2], "h1:" + "A" * 43 + "="),
+        ("go-imap hash changed", GO_SUM, imap[2], other_hash),
+        ("htmlx hash changed at the same version", GO_SUM, htmlx[2], other_hash),
+        ("htmlx go.mod hash changed at the same version", GO_SUM, htmlx_mod[1], other_hash),
+        ("htmlx hash changed in its review", HTMLX_DOC, htmlx[2], other_hash),
+        ("htmlx hash taken out of its review", HTMLX_DOC, "`go.sum` records", "`go.sum` holds"),
         ("go-imap replaced", GO_MOD, "\nrequire (", f"\nreplace {IMAP} => ../fork\n\nrequire ("),
         ("the IMAP rule removed", IMAP_DOC, "**Pin exactly:**", "**Pin:**"),
         ("the htmlx rule removed", HTMLX_DOC, "**Pin by commit:**", "**Pin:**"),
