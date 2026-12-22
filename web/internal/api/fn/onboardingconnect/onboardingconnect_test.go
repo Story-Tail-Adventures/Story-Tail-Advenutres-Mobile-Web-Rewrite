@@ -1,11 +1,15 @@
 package onboardingconnect
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 )
@@ -122,5 +126,160 @@ func TestAttemptsAreSerialisedPerAccount(t *testing.T) {
 	unlock()
 	if second := <-done; second != "a" {
 		t.Fatalf("pu-a's second attempt never ran")
+	}
+}
+
+const (
+	targetClient = "0195a2c0-0000-7000-8000-0000000000dd"
+	inviteID     = "0195a2c0-0000-7000-8000-0000000000ee"
+)
+
+// world is the database one redemption meets: a good code for targetClient, nobody holding it
+// when asked. The two fields are how a test makes it go wrong.
+type world struct {
+	claim  func(http.ResponseWriter) // answers the first move of the account
+	accept string                    // the rows the invite update changed
+	fail   string                    // "METHOD table" that answers 500
+}
+
+const duplicateHolder = `{"code":"23505","message":"duplicate key value violates unique constraint \"platform_user_client\""}`
+
+func redeemIn(t *testing.T, wd world) ([]string, []apitest.Call, error) {
+	t.Helper()
+	claimed := false
+	d, calls := apitest.SignedInClient(t, time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC), func(w http.ResponseWriter, c apitest.Call) {
+		if wd.fail == c.Method+" "+c.Table {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		reply := `[]`
+		switch {
+		case c.Method == "HEAD":
+			w.Header().Set("Content-Range", "*/0")
+			return
+		case c.Table == "rpc/client_invite_code_hash":
+			reply = `"hash"`
+		case c.Is("GET", "client_invite"):
+			reply = `[{"id":"` + inviteID + `","client_id":"` + targetClient + `","expires_at":"2026-12-01T00:00:00Z","accepted_at":null,"revoked_at":null}]`
+		case c.Is("PATCH", "client_invite"):
+			reply = wd.accept
+		case c.Is("PATCH", "platform_user") && !claimed:
+			claimed = true
+			if wd.claim != nil {
+				wd.claim(w)
+				return
+			}
+			reply = `[{"id":"` + apitest.UserID + `"}]`
+		case c.Is("PATCH", "platform_user"):
+			reply = `[{"id":"` + apitest.UserID + `"}]`
+		case c.Is("GET", "client"):
+			reply = `[{"first_name":"Maya","last_name":"Carter","phone":null,"date_of_birth":null,"emergency_contact":null,"mailing_address_id":null,"preferred_name":null}]`
+		case c.Is("PATCH", "companion"):
+			reply = `[{"id":"c1"}]`
+		}
+		_, _ = io.WriteString(w, reply)
+	})
+	_, err := apitest.Post(Func, d, `{"code":"STA-7HX2J9"}`)
+	var wrote []string
+	for _, c := range *calls {
+		if c.Method != "GET" && c.Method != "HEAD" && !strings.HasPrefix(c.Table, "rpc/") {
+			wrote = append(wrote, c.Method+" "+c.Table)
+		}
+	}
+	return wrote, *calls, err
+}
+
+func auditBody(calls []apitest.Call) string {
+	out := ""
+	for _, c := range calls {
+		if c.Is("POST", "audit_event") {
+			out += c.Body
+		}
+	}
+	return out
+}
+
+// The claim comes first, so whoever loses it has had nothing of theirs moved.
+func TestConnectRaceLeavesLosersRowsAlone(t *testing.T) {
+	wrote, calls, err := redeemIn(t, world{claim: func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, duplicateHolder)
+	}})
+	want, _ := problem.As(refusal(outcomeClaimedByAnother))
+	if p, ok := problem.As(err); !ok || p.Detail != want.Detail {
+		t.Errorf("got %v", err)
+	}
+	if !slices.Equal(wrote, []string{"PATCH platform_user", "POST audit_event"}) {
+		t.Errorf("wrote %v", wrote)
+	}
+	if got := auditBody(calls); !strings.Contains(got, `"claimed_by_another"`) {
+		t.Errorf("the attempt was not recorded: %s", got)
+	}
+
+	// The account itself was moved from another tab: nothing to claim.
+	wrote, _, err = redeemIn(t, world{claim: func(w http.ResponseWriter) { _, _ = io.WriteString(w, `[]`) }})
+	want, _ = problem.As(refusal(outcomeAlreadyConnected))
+	if p, ok := problem.As(err); !ok || p.Detail != want.Detail {
+		t.Errorf("got %v", err)
+	}
+	if !slices.Equal(wrote, []string{"PATCH platform_user", "POST audit_event"}) {
+		t.Errorf("wrote %v", wrote)
+	}
+
+	// The code was used by somebody else in the meantime: the account goes back.
+	wrote, calls, err = redeemIn(t, world{accept: `[]`})
+	want, _ = problem.As(refusal(outcomeUsed))
+	if p, ok := problem.As(err); !ok || p.Detail != want.Detail {
+		t.Errorf("got %v", err)
+	}
+	if !slices.Equal(wrote, []string{"PATCH platform_user", "PATCH client_invite", "PATCH platform_user", "POST audit_event"}) {
+		t.Errorf("wrote %v", wrote)
+	}
+	if !movedBack(calls) {
+		t.Error("the account was not moved back")
+	}
+}
+
+// movedBack reports whether the last account update points at the client it started on, and only
+// if it still points at the target.
+func movedBack(calls []apitest.Call) bool {
+	var last apitest.Call
+	for _, c := range calls {
+		if c.Is("PATCH", "platform_user") {
+			last = c
+		}
+	}
+	return strings.Contains(last.Body, `"client_id":"`+apitest.ClientID+`"`) && last.Query.Get("client_id") == "eq."+targetClient
+}
+
+func TestConnectMovesEverythingAfterTheClaim(t *testing.T) {
+	wrote, calls, err := redeemIn(t, world{accept: `[{"id":"` + inviteID + `"}]`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wrote, []string{"PATCH platform_user", "PATCH client_invite", "PATCH companion", "PATCH travel_document",
+		"PATCH platform_user", "DELETE client", "POST audit_event", "POST audit_event"}) {
+		t.Errorf("wrote %v", wrote)
+	}
+	if got := auditBody(calls); !strings.Contains(got, `"client_invite.redeemed"`) || !strings.Contains(got, `"client.disposed"`) {
+		t.Errorf("audits %s", got)
+	}
+}
+
+// A failure while moving the rows gives the claim back, so the same code works on a retry.
+func TestConnectGivesTheClaimBackWhenMovingFails(t *testing.T) {
+	wrote, calls, err := redeemIn(t, world{accept: `[{"id":"` + inviteID + `"}]`, fail: "PATCH travel_document"})
+	if _, ok := problem.As(err); err == nil || ok {
+		t.Errorf("got %v, want a plain error", err)
+	}
+	if !slices.Equal(wrote, []string{"PATCH platform_user", "PATCH client_invite", "PATCH companion", "PATCH travel_document",
+		"PATCH platform_user", "PATCH client_invite"}) {
+		t.Errorf("wrote %v", wrote)
+	}
+	if !movedBack(calls) {
+		t.Error("the account was not moved back")
+	}
+	if last := calls[len(calls)-1]; !strings.Contains(last.Body, `"accepted_at":null`) || !strings.Contains(last.Body, `"accepted_account_id":null`) {
+		t.Errorf("the invite was not reopened: %s", last.Body)
 	}
 }

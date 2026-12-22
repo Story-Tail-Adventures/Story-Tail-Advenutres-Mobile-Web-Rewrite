@@ -262,53 +262,26 @@ func redeem(ctx context.Context, d *edge.Deps, c *caller.Context, currentClientI
 		return outcomeClaimedByAnother, nil
 	}
 
-	if err := migrate(ctx, d, c, currentClientID, inv.ClientID, inv.ID); err != nil {
-		return "", err
-	}
-	return outcomeOK, nil
+	return migrate(ctx, d, c, currentClientID, inv.ClientID, inv.ID)
 }
 
 // migrate moves the account, and everything the traveler entered, onto the target client.
 //
-// NOT ATOMIC: these are separate PostgREST round trips. A failure partway leaves the account
-// on the throwaway with some children moved, and the traveler can retry: the invite is marked
-// accepted only at the end, so a half-finished redemption is a retryable one, not a burnt
-// code. The ORDER keeps every intermediate state recoverable: children, then profile fields,
-// then the account pointer, then the invite, then the cleanup.
-func migrate(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID, inviteID string) error {
+// CLAIM FIRST. Two people can hold a good code for one record at the same moment, and only one
+// can have it. So the account pointer moves before anything else: the partial unique index
+// platform_user_client lets one of them through, and the other is refused with nothing of
+// theirs moved. The invite is accepted next, for the same reason. Then come the children, the
+// profile fields, the name and the cleanup.
+//
+// NOT ATOMIC: these are separate PostgREST round trips. A failure while the rows are moving
+// gives the claim back, so the account is on the throwaway again with some children moved, and
+// the same code works on a retry. If the process dies in that gap instead, the account is
+// already on the right record and what was not moved yet stays on the throwaway, which is
+// still there for the advisor to merge (§3.9): the throwaway is only disposed of at the end.
+func migrate(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID, inviteID string) (outcome, error) {
 	db := d.DB
-	prefs, err := mergePreferences(ctx, d, c, fromClientID, toClientID)
-	if err != nil {
-		return err
-	}
-	companions, err := repoint(ctx, db, "companion", fromClientID, toClientID)
-	if err != nil {
-		return err
-	}
-	documents, err := repoint(ctx, db, "travel_document", fromClientID, toClientID)
-	if err != nil {
-		return err
-	}
-	fields, err := rescueClientFields(ctx, d, c, fromClientID, toClientID)
-	if err != nil {
-		return err
-	}
-
-	// The advisor's spelling of the name wins, the precedent handle_user_email_confirmed()
-	// sets: somebody who typed "maya carter" should still be greeted as Maya Carter.
-	var target struct {
-		FirstName string `json:"first_name"`
-		LastName  string `json:"last_name"`
-	}
-	if err := db.From("client").Select("first_name, last_name").Eq("id", toClientID).Single(ctx, &target); err != nil {
-		return fmt.Errorf("target read failed: %w", err)
-	}
-	if err := db.From("platform_user").Eq("id", c.PlatformUserID).Update(ctx, js.O(
-		"client_id", toClientID,
-		"display_name", js.Trim(target.FirstName+" "+target.LastName),
-		"updated_at", js.ISOString(d.Now()),
-	), nil); err != nil {
-		return fmt.Errorf("account move failed: %w", err)
+	if lost, err := claimClient(ctx, d, c, fromClientID, toClientID); err != nil || lost != "" {
+		return lost, err
 	}
 
 	// Only if still unaccepted: two tabs, or one impatient double-click, must not both win.
@@ -319,28 +292,127 @@ func migrate(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID,
 	}
 	if err := db.From("client_invite").Eq("id", inviteID).Is("accepted_at", nil).Select("id").
 		Update(ctx, js.O("accepted_at", js.ISOString(d.Now()), "accepted_account_id", c.AccountID), &accepted); err != nil {
-		return fmt.Errorf("invite accept failed: %w", err)
+		giveBack(ctx, d, c, fromClientID, toClientID, inviteID)
+		return "", fmt.Errorf("invite accept failed: %w", err)
 	}
 	if len(accepted) == 0 {
-		return refusal(outcomeUsed)
+		giveBack(ctx, d, c, fromClientID, toClientID, "")
+		return outcomeUsed, nil
+	}
+
+	moved, err := carryOver(ctx, d, c, fromClientID, toClientID)
+	if err != nil {
+		giveBack(ctx, d, c, fromClientID, toClientID, inviteID)
+		return "", err
 	}
 
 	if err := disposeOf(ctx, d, c, fromClientID); err != nil {
-		return err
+		return "", err
 	}
 
 	// Ids and counts, never the code, its hash, or a field VALUE.
-	return audit.Write(ctx, db, c, audit.Spec{
+	if err := audit.Write(ctx, db, c, audit.Spec{
 		EventType:    "client_invite.redeemed",
 		TargetEntity: "client",
 		TargetID:     toClientID,
 		Metadata: js.O(
 			"source", "onboarding-connect",
 			"from_client_id", fromClientID,
-			"migrated", js.O("travel_preference", prefs, "companion", companions, "travel_document", documents),
-			"client_fields", fields,
+			"migrated", js.O("travel_preference", moved.preferences, "companion", moved.companions, "travel_document", moved.documents),
+			"client_fields", moved.fields,
 		),
-	})
+	}); err != nil {
+		return "", err
+	}
+	return outcomeOK, nil
+}
+
+// claimClient points the account at the target, or says who got there first. "" is a claim won.
+func claimClient(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID string) (outcome, error) {
+	var claimed []struct {
+		ID string `json:"id"`
+	}
+	err := d.DB.From("platform_user").Eq("id", c.PlatformUserID).Eq("client_id", fromClientID).Select("id").
+		Update(ctx, js.O("client_id", toClientID, "updated_at", js.ISOString(d.Now())), &claimed)
+	var se *service.Error
+	switch {
+	case errors.As(err, &se) && se.Code == "23505":
+		return outcomeClaimedByAnother, nil
+	case err != nil:
+		return "", fmt.Errorf("account move failed: %w", err)
+	case len(claimed) == 0: // this account was connected from another tab since it was read
+		return outcomeAlreadyConnected, nil
+	}
+	return "", nil
+}
+
+// giveBack undoes a claim after a failure: the account first, then the invite when one is
+// named. It runs even when the caller has hung up, since that is one way to get here. A failure
+// here is logged, not returned: the traveler reads about the first one.
+func giveBack(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID, inviteID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := d.DB.From("platform_user").Eq("id", c.PlatformUserID).Eq("client_id", toClientID).
+		Update(ctx, js.O("client_id", fromClientID, "updated_at", js.ISOString(d.Now())), nil); err != nil {
+		d.Log.Error("onboarding-connect could not give the claim back", "db_code", dbCode(err))
+		return // the account still holds the record, so the invite stays used
+	}
+	if inviteID == "" {
+		return
+	}
+	if err := d.DB.From("client_invite").Eq("id", inviteID).Eq("accepted_account_id", c.AccountID).
+		Update(ctx, js.O("accepted_at", nil, "accepted_account_id", nil), nil); err != nil {
+		d.Log.Error("onboarding-connect could not reopen the invite", "db_code", dbCode(err))
+	}
+}
+
+func dbCode(err error) string {
+	var se *service.Error
+	if errors.As(err, &se) {
+		return se.Code
+	}
+	return ""
+}
+
+// movedCounts is what carryOver moved, for the audit row.
+type movedCounts struct {
+	preferences, companions, documents int
+	fields                             []string
+}
+
+// carryOver brings what the traveler entered on the throwaway onto the target, and gives the
+// account the target's name.
+func carryOver(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID string) (m movedCounts, err error) {
+	db := d.DB
+	if m.preferences, err = mergePreferences(ctx, d, c, fromClientID, toClientID); err != nil {
+		return m, err
+	}
+	if m.companions, err = repoint(ctx, db, "companion", fromClientID, toClientID); err != nil {
+		return m, err
+	}
+	if m.documents, err = repoint(ctx, db, "travel_document", fromClientID, toClientID); err != nil {
+		return m, err
+	}
+	if m.fields, err = rescueClientFields(ctx, d, c, fromClientID, toClientID); err != nil {
+		return m, err
+	}
+
+	// The advisor's spelling of the name wins, the precedent handle_user_email_confirmed()
+	// sets: somebody who typed "maya carter" should still be greeted as Maya Carter.
+	var target struct {
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+	}
+	if err := db.From("client").Select("first_name, last_name").Eq("id", toClientID).Single(ctx, &target); err != nil {
+		return m, fmt.Errorf("target read failed: %w", err)
+	}
+	if err := db.From("platform_user").Eq("id", c.PlatformUserID).Update(ctx, js.O(
+		"display_name", js.Trim(target.FirstName+" "+target.LastName),
+		"updated_at", js.ISOString(d.Now()),
+	), nil); err != nil {
+		return m, fmt.Errorf("name update failed: %w", err)
+	}
+	return m, nil
 }
 
 const preferenceColumns = "id, preferred_destinations, travel_styles, dietary_restrictions, dietary_notes, " +
