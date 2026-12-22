@@ -112,9 +112,9 @@ val generateSupabaseConfig by tasks.registering {
     }
     val url = props.getProperty("supabase.url", "")
     val anonKey = props.getProperty("supabase.anonKey", "")
-    // Where the Functions plugin sends /functions/v1/{name}. Optional: unset or blank means
-    // the Supabase URL, which is today's behaviour. It moves to the Go service once Go is
-    // live in production (docs/GO-MIGRATION.md §5.8), and only this property changes.
+    // Where the Functions plugin sends /functions/v1/{name}: the Go service. Unset or blank
+    // means the Supabase URL, which is for local debug builds only. A release build refuses it
+    // (checkReleaseSupabaseConfig, below).
     val functionsUrl = props.getProperty("supabase.functionsUrl", "").ifBlank { url }
 
     inputs.property("supabaseUrl", url)
@@ -169,4 +169,62 @@ kotlin.sourceSets.commonMain {
 
 tasks.matching { it.name.startsWith("compile") }
     .configureEach { dependsOn(generateSupabaseConfig) }
+
+/**
+ * Stops a release build that has no Go service address, or is otherwise set up for the local
+ * stack. A debug build never runs this, so a blank supabase.functionsUrl still works there.
+ *
+ * Names what is wrong and never prints a value: build logs get shared.
+ */
+abstract class CheckReleaseSupabaseConfig : DefaultTask() {
+    @get:Input abstract val supabaseUrl: Property<String>
+    @get:Input abstract val functionsUrl: Property<String>
+    @get:Input abstract val hasAnonKey: Property<Boolean>
+
+    @TaskAction
+    fun check() {
+        val url = supabaseUrl.get().trim().trimEnd('/')
+        val functions = functionsUrl.get().trim().trimEnd('/')
+        val problems = buildList {
+            if (!url.startsWith("https://")) add("supabase.url must be the https:// address of the live Supabase project.")
+            if (!hasAnonKey.get()) add("supabase.anonKey is missing.")
+            when {
+                functions.isEmpty() -> add("supabase.functionsUrl is missing. Set it to the https:// address of the Go service.")
+                !functions.startsWith("https://") -> add("supabase.functionsUrl must start with https://.")
+                functions.equals(url, ignoreCase = true) ->
+                    add("supabase.functionsUrl is the Supabase address. Set it to the https:// address of the Go service.")
+            }
+        }
+        if (problems.isNotEmpty()) {
+            throw GradleException(
+                "This release build is not set up. Fix these in mobile/local.properties " +
+                    "(see mobile/local.properties.example):\n" + problems.joinToString("\n") { "  - $it" },
+            )
+        }
+    }
+}
+
+val checkReleaseSupabaseConfig by tasks.registering(CheckReleaseSupabaseConfig::class) {
+    description = "Fails a release build whose local.properties is not set up for production."
+    val props = Properties().apply {
+        rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    }
+    supabaseUrl.set(props.getProperty("supabase.url", ""))
+    functionsUrl.set(props.getProperty("supabase.functionsUrl", ""))
+    hasAnonKey.set(props.getProperty("supabase.anonKey", "").isNotBlank())
+}
+
+// Android reaches it from androidApp's preReleaseBuild; an iOS release framework from here.
+tasks.matching { it.name.startsWith("linkRelease") }
+    .configureEach { dependsOn(checkReleaseSupabaseConfig) }
+
+// BackupRulesTest reads these, so a change to one has to re-run it.
+tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
+    inputs.files(
+        "../androidApp/build.gradle.kts",
+        "../androidApp/src/main/AndroidManifest.xml",
+        "../androidApp/src/main/res/xml/backup_rules.xml",
+        "../androidApp/src/main/res/xml/data_extraction_rules.xml",
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
+}
 

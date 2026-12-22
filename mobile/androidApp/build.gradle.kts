@@ -68,3 +68,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
 }
+
+// The first task of every release build, so a release with no Go service address stops before
+// it compiles anything. See the task in shared/build.gradle.kts.
+tasks.matching { it.name == "preReleaseBuild" }
+    .configureEach { dependsOn(":shared:checkReleaseSupabaseConfig") }
