@@ -57,6 +57,13 @@ func Unexpected(t testing.TB, w http.ResponseWriter, c Call) {
 // may run at the same time: the recording is guarded, and answer has to guard its own state.
 func SignedInClient(t testing.TB, now time.Time, answer func(http.ResponseWriter, Call)) (*edge.Deps, *[]Call) {
 	t.Helper()
+	return SignedInAs(t, now, func() string { return ClientID }, answer)
+}
+
+// SignedInAs is SignedInClient for a test that moves the account: clientID says which client it
+// points at each time it signs in.
+func SignedInAs(t testing.TB, now time.Time, clientID func() string, answer func(http.ResponseWriter, Call)) (*edge.Deps, *[]Call) {
+	t.Helper()
 	calls := &[]Call{}
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +75,7 @@ func SignedInClient(t testing.TB, now time.Time, answer func(http.ResponseWriter
 		b, _ := io.ReadAll(r.Body)
 		c := Call{r.Method, strings.TrimPrefix(r.URL.Path, "/rest/v1/"), r.URL.Query(), r.Header, string(b)}
 		if c.Is(http.MethodGet, "platform_user") && c.Query.Has("account_id") { // RequireUser's own read
-			_, _ = io.WriteString(w, `[{"id":"`+UserID+`","role":"client","agent_id":null,"client_id":"`+ClientID+`","account":{"locked_at":null}}]`)
+			_, _ = io.WriteString(w, `[{"id":"`+UserID+`","role":"client","agent_id":null,"client_id":"`+clientID()+`","account":{"locked_at":null}}]`)
 			return
 		}
 		mu.Lock()

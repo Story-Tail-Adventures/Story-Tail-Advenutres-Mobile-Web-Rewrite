@@ -114,21 +114,6 @@ func TestRescuePatch(t *testing.T) {
 	}
 }
 
-// Concurrent attempts by one account run one at a time; another account is not held up.
-func TestAttemptsAreSerialisedPerAccount(t *testing.T) {
-	unlock := lockAttempts("pu-a")
-	done := make(chan string, 2)
-	go func() { u := lockAttempts("pu-a"); done <- "a"; u() }()
-	go func() { u := lockAttempts("pu-b"); done <- "b"; u() }()
-	if first := <-done; first != "b" {
-		t.Fatalf("pu-a's second attempt ran while the first held the lock")
-	}
-	unlock()
-	if second := <-done; second != "a" {
-		t.Fatalf("pu-a's second attempt never ran")
-	}
-}
-
 const (
 	targetClient = "0195a2c0-0000-7000-8000-0000000000dd"
 	inviteID     = "0195a2c0-0000-7000-8000-0000000000ee"
@@ -176,6 +161,14 @@ func redeemIn(t *testing.T, wd world) ([]string, []apitest.Call, error) {
 			reply = `[{"first_name":"Maya","last_name":"Carter","phone":null,"date_of_birth":null,"emergency_contact":null,"mailing_address_id":null,"preferred_name":null}]`
 		case c.Is("PATCH", "companion"):
 			reply = `[{"id":"c1"}]`
+		case c.Is("GET", "platform_user"), c.Is("GET", "travel_preference"), c.Is("PATCH", "travel_document"):
+			// nobody holds the record, and there is none of these to move
+		case c.Is("DELETE", "client"), c.Is("POST", "audit_event"):
+			w.WriteHeader(http.StatusCreated)
+			return
+		default:
+			apitest.Unexpected(t, w, c)
+			return
 		}
 		_, _ = io.WriteString(w, reply)
 	})
@@ -209,7 +202,7 @@ func TestConnectRaceLeavesLosersRowsAlone(t *testing.T) {
 	if p, ok := problem.As(err); !ok || p.Detail != want.Detail {
 		t.Errorf("got %v", err)
 	}
-	if !slices.Equal(wrote, []string{"PATCH platform_user", "POST audit_event"}) {
+	if !slices.Equal(wrote, []string{"POST audit_event", "PATCH platform_user", "POST audit_event"}) {
 		t.Errorf("wrote %v", wrote)
 	}
 	if got := auditBody(calls); !strings.Contains(got, `"claimed_by_another"`) {
@@ -222,7 +215,7 @@ func TestConnectRaceLeavesLosersRowsAlone(t *testing.T) {
 	if p, ok := problem.As(err); !ok || p.Detail != want.Detail {
 		t.Errorf("got %v", err)
 	}
-	if !slices.Equal(wrote, []string{"PATCH platform_user", "POST audit_event"}) {
+	if !slices.Equal(wrote, []string{"POST audit_event", "PATCH platform_user", "POST audit_event"}) {
 		t.Errorf("wrote %v", wrote)
 	}
 
@@ -232,7 +225,7 @@ func TestConnectRaceLeavesLosersRowsAlone(t *testing.T) {
 	if p, ok := problem.As(err); !ok || p.Detail != want.Detail {
 		t.Errorf("got %v", err)
 	}
-	if !slices.Equal(wrote, []string{"PATCH platform_user", "PATCH client_invite", "PATCH platform_user", "POST audit_event"}) {
+	if !slices.Equal(wrote, []string{"POST audit_event", "PATCH platform_user", "PATCH client_invite", "PATCH platform_user", "POST audit_event", "POST audit_event"}) {
 		t.Errorf("wrote %v", wrote)
 	}
 	if !movedBack(calls) {
@@ -257,7 +250,7 @@ func TestConnectMovesEverythingAfterTheClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(wrote, []string{"PATCH platform_user", "PATCH client_invite", "PATCH companion", "PATCH travel_document",
+	if !slices.Equal(wrote, []string{"POST audit_event", "PATCH platform_user", "PATCH client_invite", "PATCH companion", "PATCH travel_document",
 		"PATCH platform_user", "DELETE client", "POST audit_event", "POST audit_event"}) {
 		t.Errorf("wrote %v", wrote)
 	}
@@ -272,14 +265,14 @@ func TestConnectGivesTheClaimBackWhenMovingFails(t *testing.T) {
 	if _, ok := problem.As(err); err == nil || ok {
 		t.Errorf("got %v, want a plain error", err)
 	}
-	if !slices.Equal(wrote, []string{"PATCH platform_user", "PATCH client_invite", "PATCH companion", "PATCH travel_document",
-		"PATCH platform_user", "PATCH client_invite"}) {
+	if !slices.Equal(wrote, []string{"POST audit_event", "PATCH platform_user", "PATCH client_invite", "PATCH companion", "PATCH travel_document",
+		"PATCH platform_user", "PATCH client_invite", "POST audit_event"}) {
 		t.Errorf("wrote %v", wrote)
 	}
 	if !movedBack(calls) {
 		t.Error("the account was not moved back")
 	}
-	if last := calls[len(calls)-1]; !strings.Contains(last.Body, `"accepted_at":null`) || !strings.Contains(last.Body, `"accepted_account_id":null`) {
+	if last := calls[len(calls)-2]; !strings.Contains(last.Body, `"accepted_at":null`) || !strings.Contains(last.Body, `"accepted_account_id":null`) {
 		t.Errorf("the invite was not reopened: %s", last.Body)
 	}
 }

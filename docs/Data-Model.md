@@ -885,6 +885,14 @@ enough to read over the phone (`STA-7HX2J9`), which makes it low-entropy, so red
 must be rate limited per account and per IP, and a redemption attempt — successful or not
 — writes an `audit_event`.
 
+Redeeming is several writes, not one transaction, so it can stop partway. A
+`client_invite.redeem_started` row is written before anything changes and
+`client_invite.redeemed` last. A started row with no redeemed row for the same invite is an
+unfinished redemption, and entering the same code again from the same account picks up where it
+stopped. When something fails, a `client_invite.redeem_unfinished` row says where things were
+left, if the database can still take it. Rows moved to the invited Client before a failure stay
+there until that retry; moving everything in one SQL transaction is open.
+
 Redemption is only ever performed by an Edge Function running as the service role. It
 rewrites `platform_user.client_id`, which changes what an account can see, so it is a
 mutation on the `client` blast radius and rule 3 applies in full.
