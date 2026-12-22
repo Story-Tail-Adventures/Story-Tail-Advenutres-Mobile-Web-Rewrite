@@ -270,7 +270,8 @@ from one network address gets a calm "Please try again a little later".
 #### 2.1.5 Reset Password Screen
 **Purpose:** Set a new password from a reset link.
 **Primary elements:** New password field; confirm password; strength meter; "Update password" CTA. A "Current password" field comes first when the visitor did not arrive by a reset link (see below).
-**Who may change it:** *(Ruled 2026-12-22.)* Setting a new password asks for the current password, unless the session came from a reset link. On the web, a reset link counts for ten minutes and for one change, and it still counts after the second factor. Any other signed-in session must type the current password, and nothing changes until it is right. No signed-in screen links here today.
+**Who may change it:** *(Ruled 2026-12-22.)* Setting a new password asks for the current password, unless the session came from a reset link. On the web the server decides that from the auth server's own record of how the session began, never from a cookie or the address bar. A reset link counts for ten minutes, for one change, and only in the session it opened; it still counts after the second factor. Any other signed-in session must type the current password, and nothing changes until it is right. After five wrong tries in fifteen minutes on one account, the form stops checking and points to the reset link.
+**No password yet, or forgotten:** the same form has an "Email me a reset link instead" button. It mails the link to the account's own address and keeps the person signed in, which is the way through for somebody who joined with Google or an invite. No signed-in screen links here today.
 **Key actions:** Set new password.
 **Entry points:** Tapping the reset link from email.
 **Related screens:** Login.

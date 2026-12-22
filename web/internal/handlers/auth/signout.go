@@ -51,7 +51,6 @@ func (a *area) mountSignOut(rt *gate.Router) error {
 		}
 		a.Sessions.End(w, r)
 		a.Sessions.ClearVerifier(w)
-		a.recovery.clear(w)
 		web.SeeOther(w, r, "/login")
 	}))
 	return nil

@@ -116,7 +116,7 @@ func (a *area) mountConfirm(rt *gate.Router) error {
 		}
 		a.Sessions.Start(w, tok)
 		if typ == "recovery" {
-			a.recovery.keep(w, tok) // a reset link: no current password needed
+			a.recovery.confirmed(tok) // a reset link: no current password needed
 		}
 		web.SeeOther(w, r, next)
 	}))
