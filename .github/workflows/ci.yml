@@ -130,8 +130,8 @@ jobs:
 
   # The Go web app and API (docs/GO-MIGRATION.md). Like every job here it gates deploys.
   #
-  # setup-go reads the toolchain line from web/go.mod (go1.27.4, which fixes GO-2026-6859
-  # in crypto/x509), so CI and a laptop build with the same compiler. staticcheck and
+  # setup-go reads the toolchain line from web/go.mod (why it is at that
+  # version is written there), so CI and a laptop build with the same compiler. staticcheck and
   # govulncheck are pinned so a new release can't turn CI red on a PR that changed nothing;
   # bump them by hand. govulncheck is the guard the htmlx review relies on: a new
   # x/net/html advisory fails here.
