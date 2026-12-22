@@ -250,3 +250,44 @@ func TestMessageCountEndpoint(t *testing.T) {
 		t.Errorf("failed read = %d", rec.Code)
 	}
 }
+
+// The two JSON endpoints hold the same line as the agent pages, but answer with a status: the
+// callers are a service worker and a poller, and neither can follow a redirect to a page.
+func TestAgentMessageAPIRefusesAAL1(t *testing.T) {
+	read := func(wd *world) *httptest.ResponseRecorder {
+		return postJSON(t, wd, "/api/agent/messages/"+convID+"/read",
+			`{"seenUpTo":"2026-10-15T14:02:11.123456+00:00"}`, "http://example.com")
+	}
+	count := func(wd *world) *httptest.ResponseRecorder { return wd.get("/api/agent/messages/count") }
+
+	for _, c := range []struct {
+		name, role, aal string
+		factor          bool
+		want            int
+	}{
+		{"an advisor who has not used their second factor", "agent", "aal1", true, http.StatusUnauthorized},
+		{"an advisor with no second factor", "agent", "aal1", false, http.StatusUnauthorized},
+		{"a client", "client", "aal2", true, http.StatusForbidden},
+		{"an admin", "admin", "aal2", true, http.StatusForbidden},
+	} {
+		for name, call := range map[string]func(*world) *httptest.ResponseRecorder{"read": read, "count": count} {
+			t.Run(c.name+", "+name, func(t *testing.T) {
+				wd := messagesWorld(t)
+				wd.fake.role, wd.fake.aal, wd.fake.factor = c.role, c.aal, c.factor
+				rec := call(wd)
+				if rec.Code != c.want || rec.Header().Get("Location") != "" {
+					t.Errorf("= %d to %q, want %d and no redirect", rec.Code, rec.Header().Get("Location"), c.want)
+				}
+				if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+					t.Errorf("Content-Type = %q", ct)
+				}
+				if n := len(wd.fake.callsTo("agent-message")); n != 0 {
+					t.Errorf("the function was called %d times", n)
+				}
+				if _, asked := wd.fake.rpcArgs["agent_message_summary"]; asked {
+					t.Error("the counts were read")
+				}
+			})
+		}
+	}
+}

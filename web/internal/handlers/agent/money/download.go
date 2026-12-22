@@ -36,6 +36,12 @@ var exportableReports = []string{"revenue", "suppliers", "destinations", "client
 // session.
 var allowedFetchSites = []string{"same-origin", "none"}
 
+// fromThisSite applies allowedFetchSites; both downloads, the ledger's and the reports', use it.
+func fromThisSite(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "" || slices.Contains(allowedFetchSites, site)
+}
+
 var csvFileName = regexp.MustCompile(`^[a-z0-9-]+\.csv$`)
 
 // downloadReply is the function's 200 body.
@@ -45,12 +51,14 @@ type downloadReply struct {
 }
 
 func (a *app) serveReportDownload(w http.ResponseWriter, r *http.Request) {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && !slices.Contains(allowedFetchSites, site) {
-		w.Header().Set("Cache-Control", web.NoStore)
-		w.WriteHeader(http.StatusForbidden)
+	if !fromThisSite(r) {
+		web.Error(w, http.StatusForbidden)
 		return
 	}
-	st, _ := session.From(r.Context())
+	st, done := a.beginDownload(w, r)
+	if done {
+		return
+	}
 	q := r.URL.Query()
 
 	// §3.11.8 Export Center: `type`, plus From/To, plus the contact switch for Clients. The

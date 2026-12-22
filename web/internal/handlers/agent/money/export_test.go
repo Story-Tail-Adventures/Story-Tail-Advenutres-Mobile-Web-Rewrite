@@ -153,3 +153,57 @@ func TestExportSaysSoInWordsWhenTheFunctionFails(t *testing.T) {
 		t.Fatalf("body is %q", rec.Body.String())
 	}
 }
+
+func TestLedgerExportRefusesSameSite(t *testing.T) {
+	// The same rule as the report download: this site's own pages, or an address the advisor
+	// typed. A sibling subdomain is "same-site" and is somebody else's page.
+	for _, c := range []struct {
+		site string
+		want int
+	}{
+		{"same-site", http.StatusForbidden},
+		{"cross-site", http.StatusForbidden},
+		{"same-origin", http.StatusOK},
+		{"none", http.StatusOK},
+	} {
+		wd := newWorld(t)
+		wd.fake.functions["POST agent-commission"] = csvReply("Trip\r\n")
+		rec := wd.get("/agent/commission/ledger/export", [2]string{"Sec-Fetch-Site", c.site})
+		if rec.Code != c.want {
+			t.Errorf("Sec-Fetch-Site %q = %d, want %d", c.site, rec.Code, c.want)
+		}
+		if c.want == http.StatusForbidden && len(wd.fake.calls) != 0 {
+			t.Errorf("Sec-Fetch-Site %q ran the export: %d calls", c.site, len(wd.fake.calls))
+		}
+	}
+}
+
+// Both downloads run the checks every agent page runs, before anything is asked for: an
+// advisor's role, and a second factor used in this session.
+func TestAgentExportsRefuseClientRole(t *testing.T) {
+	for _, path := range []string{
+		"/agent/commission/ledger/export",
+		"/agent/reports/download?report=revenue",
+		"/agent/reports/download?type=clients&contact=1",
+	} {
+		for _, c := range []struct {
+			name, role, aal string
+			status          int
+			to              string
+		}{
+			{"a client", "client", "aal2", http.StatusSeeOther, "/dashboard"},
+			{"an admin", "admin", "aal2", http.StatusForbidden, ""},
+			{"an advisor with no second factor", "agent", "aal1", http.StatusSeeOther, "/mfa/setup?next=%2Fagent"},
+		} {
+			wd := newWorld(t)
+			wd.fake.role, wd.fake.aal, wd.fake.factor = c.role, c.aal, c.aal == "aal2"
+			rec := wd.get(path)
+			if rec.Code != c.status || rec.Header().Get("Location") != c.to {
+				t.Errorf("%s on %s = %d to %q, want %d to %q", c.name, path, rec.Code, rec.Header().Get("Location"), c.status, c.to)
+			}
+			if len(wd.fake.calls) != 0 {
+				t.Errorf("%s on %s reached the API: %d calls", c.name, path, len(wd.fake.calls))
+			}
+		}
+	}
+}

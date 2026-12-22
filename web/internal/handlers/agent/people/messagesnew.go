@@ -10,6 +10,7 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/page"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/shell"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/web"
 )
@@ -234,11 +235,8 @@ func (a *app) postNewMessage(w http.ResponseWriter, r *http.Request) {
 // SAME-ORIGIN ONLY. The session rides on cookies, so a cross-site form could aim a POST here.
 // Marking a thread read is low stakes, but it is still the advisor's state.
 func (a *app) postThreadRead(w http.ResponseWriter, r *http.Request) {
-	// Its own gate, not the page one: Next's route is outside PROTECTED_PREFIXES too, and a
-	// service worker wants a status, never a redirect to a sign-in page.
-	token, ok := apiToken(r)
+	st, ok := a.apiGuard(w, r)
 	if !ok {
-		web.Error(w, http.StatusUnauthorized)
 		return
 	}
 	if !sameOrigin(r) {
@@ -254,7 +252,7 @@ func (a *app) postThreadRead(w http.ResponseWriter, r *http.Request) {
 		web.Error(w, http.StatusBadRequest)
 		return
 	}
-	res := a.d.API.Call(r.Context(), "agent-message", token, api.Input{Method: http.MethodPost, Body: readBody{
+	res := a.d.API.Call(r.Context(), "agent-message", st.AccessToken, api.Input{Method: http.MethodPost, Body: readBody{
 		Op: "read", ConversationID: conversationID, SeenUpTo: in.SeenUpTo,
 	}})
 	changed := false
@@ -270,9 +268,8 @@ func (a *app) postThreadRead(w http.ResponseWriter, r *http.Request) {
 // page that has been open a while can say that something new arrived. It answers the same
 // numbers the headline was drawn from, and nothing about any one thread.
 func (a *app) serveMessageCount(w http.ResponseWriter, r *http.Request) {
-	st, ok := session.From(r.Context())
-	if !ok || !st.SignedIn || st.AccessToken == "" {
-		web.Error(w, http.StatusUnauthorized)
+	st, ok := a.apiGuard(w, r)
+	if !ok {
 		return
 	}
 	var summary []msgSummaryRow
@@ -289,19 +286,38 @@ func (a *app) serveMessageCount(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+func writeJSON(w http.ResponseWriter, v any) { writeJSONStatus(w, http.StatusOK, v) }
+
+func writeJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", web.NoStore)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// apiToken is the visitor's own access token on a route that gates itself.
-func apiToken(r *http.Request) (string, bool) {
-	st, ok := session.From(r.Context())
-	if !ok || !st.SignedIn || st.AccessToken == "" {
-		return "", false
+// apiGuard is guard for the JSON endpoints, which gate themselves: the same checks, answered
+// with a status, because a service worker or a poller cannot use a redirect to a page. ok is
+// false when it has already answered.
+//
+//	401  not signed in, or an advisor who has not used a second factor in this session
+//	403  signed in, and not an advisor (or the role could not be read, which is not a yes)
+func (a *app) apiGuard(w http.ResponseWriter, r *http.Request) (st session.State, ok bool) {
+	refuse := func(status int) (session.State, bool) {
+		writeJSONStatus(w, status, map[string]string{"error": http.StatusText(status)})
+		return session.State{}, false
 	}
-	return st.AccessToken, true
+	st, found := session.From(r.Context())
+	if !found || !st.SignedIn || st.AccessToken == "" {
+		return refuse(http.StatusUnauthorized)
+	}
+	status := shell.LoadStatus(r.Context(), a.d.Supa, st.AccessToken, a.d.Log)
+	if shell.AgentDecision(status).Kind != shell.Render {
+		return refuse(http.StatusForbidden)
+	}
+	if shell.AgentMFARedirect(st.AAL2, st.HasFactor) != "" {
+		return refuse(http.StatusUnauthorized)
+	}
+	return st, true
 }
 
 // sameOrigin reports whether the request carries this site's own Origin. A service worker's
