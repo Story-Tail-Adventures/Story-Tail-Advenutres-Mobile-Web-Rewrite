@@ -17,9 +17,18 @@ func env(m map[string]string) func(string) string {
 var goodProd = map[string]string{
 	"SITE_URL":                  "https://storytail-web.onrender.com",
 	"SUPABASE_URL":              "https://abcdefghij.supabase.co",
-	"SUPABASE_ANON_KEY":         "anon-key",
-	"SUPABASE_SERVICE_ROLE_KEY": "service-key",
-	"STA_CRON_SECRET":           "0123456789abcdef0123456789abcdef",
+	"SUPABASE_ANON_KEY":         newKey("publishable"),
+	"SUPABASE_SERVICE_ROLE_KEY": newKey("secret"),
+	"STA_CRON_SECRET":           hexSecret,
+}
+
+// hexSecret is 64 hex digits, as openssl rand -hex 32 prints. It is the SHA-256 of "test".
+const hexSecret = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+// newKey is a made-up Supabase key of the newer kind, in its shape: prefix, 22 characters, an
+// underscore and 8 more.
+func newKey(kind string) string {
+	return "sb_" + kind + "_" + strings.Repeat("xY7-q", 5)[:22] + "_" + "Ab12Cd34"
 }
 
 func with(base map[string]string, kv ...string) map[string]string {
@@ -175,12 +184,12 @@ func TestFlags(t *testing.T) {
 // Secrets must not reach a log line or a %v, whatever verb is used.
 func TestSecretsNeverPrinted(t *testing.T) {
 	c, err := Load(env(with(goodProd,
-		"SUPABASE_ANON_KEY", "anon-SECRET-1",
+		"SUPABASE_ANON_KEY", newKey("publishable")+"SECRET1",
 		"SERPAPI_API_KEY", "serp-SECRET-2",
 		"STA_HOTEL_SEARCH_TOKEN", "token-SECRET-3",
 		"STA_LEAD_FORM_KEY", "lead-SECRET-4",
-		"SUPABASE_SERVICE_ROLE_KEY", "service-SECRET-5",
-		"STA_CRON_SECRET", "cron-SECRET-6-0123456789abcdef0123456789")))
+		"SUPABASE_SERVICE_ROLE_KEY", newKey("secret")+"SECRET5",
+		"STA_CRON_SECRET", "cron-SECRET-6-"+hexSecret)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +342,6 @@ func legacyKey(role string) string {
 
 // A deploy with its keys in each other's place, or one key pasted twice, must not start.
 func TestProductionRefusesMixedUpSecrets(t *testing.T) {
-	const hexSecret = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	for name, c := range map[string]struct {
 		kv   []string
 		says string // the variable the error must name
@@ -344,6 +352,30 @@ func TestProductionRefusesMixedUpSecrets(t *testing.T) {
 		"service key in the anon slot":  {[]string{"SUPABASE_ANON_KEY", legacyKey("service_role")}, "SUPABASE_ANON_KEY", legacyKey("service_role")},
 		"anon key in the service slot":  {[]string{"SUPABASE_SERVICE_ROLE_KEY", legacyKey("anon")}, "SUPABASE_SERVICE_ROLE_KEY", legacyKey("anon")},
 		"a user's token as service key": {[]string{"SUPABASE_SERVICE_ROLE_KEY", legacyKey("authenticated")}, "SUPABASE_SERVICE_ROLE_KEY", legacyKey("authenticated")},
+		"new keys swapped":              {[]string{"SUPABASE_ANON_KEY", newKey("secret"), "SUPABASE_SERVICE_ROLE_KEY", newKey("publishable")}, "SUPABASE_SERVICE_ROLE_KEY", newKey("secret")},
+		"secret key in the anon slot":   {[]string{"SUPABASE_ANON_KEY", newKey("secret") + "x"}, "SUPABASE_ANON_KEY", newKey("secret")},
+		"publishable in service slot":   {[]string{"SUPABASE_SERVICE_ROLE_KEY", newKey("publishable") + "x"}, "SUPABASE_SERVICE_ROLE_KEY", newKey("publishable")},
+		"anon key in brackets":          {[]string{"SUPABASE_ANON_KEY", "<your-anon-key>"}, "SUPABASE_ANON_KEY", "your-anon"},
+		"anon key named":                {[]string{"SUPABASE_ANON_KEY", "your-anon-key"}, "SUPABASE_ANON_KEY", "your-anon"},
+		"anon key changeme":             {[]string{"SUPABASE_ANON_KEY", "changeme"}, "SUPABASE_ANON_KEY", "changeme"},
+		"service key in brackets":       {[]string{"SUPABASE_SERVICE_ROLE_KEY", "<service-role-key>"}, "SUPABASE_SERVICE_ROLE_KEY", "<service"},
+		"service key changeme":          {[]string{"SUPABASE_SERVICE_ROLE_KEY", "changeme"}, "SUPABASE_SERVICE_ROLE_KEY", "changeme"},
+		"prefix and a placeholder":      {[]string{"SUPABASE_SERVICE_ROLE_KEY", "sb_secret_your-secret-key-goes-here-please"}, "SUPABASE_SERVICE_ROLE_KEY", "goes-here"},
+		"prefix and brackets":           {[]string{"SUPABASE_ANON_KEY", "sb_publishable_<paste-the-rest-of-it-here>"}, "SUPABASE_ANON_KEY", "paste"},
+		"prefix and x's":                {[]string{"SUPABASE_ANON_KEY", "sb_publishable_" + strings.Repeat("x", 31)}, "SUPABASE_ANON_KEY", "xxxx"},
+		"prefix alone":                  {[]string{"SUPABASE_ANON_KEY", "sb_publishable_"}, "SUPABASE_ANON_KEY", "sb_publishable_\n"},
+		"a cut-off key":                 {[]string{"SUPABASE_ANON_KEY", "sb_publishable_abc"}, "SUPABASE_ANON_KEY", "abc"},
+		"three words and two dots":      {[]string{"SUPABASE_ANON_KEY", "one.two.three"}, "SUPABASE_ANON_KEY", "one.two"},
+		"a token with no role":          {[]string{"SUPABASE_ANON_KEY", legacyKey("")}, "SUPABASE_ANON_KEY", legacyKey("")},
+		"a token with no signature":     {[]string{"SUPABASE_ANON_KEY", strings.TrimSuffix(legacyKey("anon"), "c2lnbmF0dXJl")}, "SUPABASE_ANON_KEY", "eyJ"},
+		"cron secret hex alphabet":      {[]string{"STA_CRON_SECRET", strings.Repeat("0123456789abcdef", 4)}, "STA_CRON_SECRET", "0123"},
+		"cron secret hex, once started": {[]string{"STA_CRON_SECRET", strings.Repeat("456789ABCDEF0123", 2) + "4567"}, "STA_CRON_SECRET", "4567"},
+		"cron secret counting up":       {[]string{"STA_CRON_SECRET", "0123456789abcdefghijklmnopqrstuvwxyz"}, "STA_CRON_SECRET", "0123"},
+		"cron secret in brackets":       {[]string{"STA_CRON_SECRET", "<paste 32 or more random characters>"}, "STA_CRON_SECRET", "paste"},
+		"cron secret with spaces":       {[]string{"STA_CRON_SECRET", hexSecret[:32] + " " + hexSecret[32:]}, "STA_CRON_SECRET", hexSecret[:32]},
+		"cron secret is the anon key":   {[]string{"STA_CRON_SECRET", newKey("publishable")}, "SUPABASE_ANON_KEY", newKey("publishable")},
+		"cron secret is the lead key":   {[]string{"STA_CRON_SECRET", hexSecret, "STA_LEAD_FORM_KEY", hexSecret}, "STA_LEAD_FORM_KEY", hexSecret},
+		"cron secret is a mail secret":  {[]string{"STA_CRON_SECRET", hexSecret, "EMAIL_SMTP_PASSWORD", hexSecret}, "EMAIL_SMTP_PASSWORD", hexSecret},
 		"cron secret of one letter":     {[]string{"STA_CRON_SECRET", strings.Repeat("a", 64)}, "STA_CRON_SECRET", "aaaaaaaa"},
 		"cron secret of seven letters":  {[]string{"STA_CRON_SECRET", strings.Repeat("abcdefg", 8)}, "STA_CRON_SECRET", "abcdefg"},
 		"cron secret changeme":          {[]string{"STA_CRON_SECRET", "ChangeMe-ChangeMe-ChangeMe-ChangeMe"}, "STA_CRON_SECRET", "ChangeMe"},
@@ -353,7 +385,7 @@ func TestProductionRefusesMixedUpSecrets(t *testing.T) {
 		"development on Render":         {[]string{"STA_ENV", "development", "RENDER", "true"}, "STA_ENV", hexSecret},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Load(env(with(with(goodProd, "STA_CRON_SECRET", hexSecret), c.kv...)))
+			_, err := Load(env(with(goodProd, c.kv...)))
 			if err == nil {
 				t.Fatal("loaded without error")
 			}
@@ -370,16 +402,15 @@ func TestProductionRefusesMixedUpSecrets(t *testing.T) {
 // The other half, and the more costly one to get wrong: a refusal here takes the site down.
 func TestProductionAcceptsRealSecrets(t *testing.T) {
 	for name, kv := range map[string][]string{
-		"legacy keys":              {"SUPABASE_ANON_KEY", legacyKey("anon"), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
-		"new keys":                 {"SUPABASE_ANON_KEY", "sb_publishable_" + strings.Repeat("xY7", 10), "SUPABASE_SERVICE_ROLE_KEY", "sb_secret_" + strings.Repeat("aB3", 10)},
-		"one of each kind":         {"SUPABASE_ANON_KEY", "sb_publishable_abc", "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
-		"keys that are not JWTs":   {"SUPABASE_ANON_KEY", "a.b.c", "SUPABASE_SERVICE_ROLE_KEY", "one.two.three"},
-		"a JWT with no role":       {"SUPABASE_ANON_KEY", legacyKey(""), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
-		"hex cron secret (rand)":   {"STA_CRON_SECRET", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
-		"base64 cron secret":       {"STA_CRON_SECRET", "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="},
-		"exactly eight characters": {"STA_CRON_SECRET", strings.Repeat("01234567", 4)},
-		"on Render":                {"RENDER", "true"},
-		"on Render, named":         {"RENDER", "true", "STA_ENV", "production"},
+		"legacy keys":            {"SUPABASE_ANON_KEY", legacyKey("anon"), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
+		"new keys":               {"SUPABASE_ANON_KEY", "sb_publishable_" + strings.Repeat("xY7", 10), "SUPABASE_SERVICE_ROLE_KEY", "sb_secret_" + strings.Repeat("aB3", 10)},
+		"one of each kind":       {"SUPABASE_ANON_KEY", newKey("publishable"), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
+		"one of each, other way": {"SUPABASE_ANON_KEY", legacyKey("anon"), "SUPABASE_SERVICE_ROLE_KEY", newKey("secret")},
+		"hex cron secret (rand)": {"STA_CRON_SECRET", hexSecret},
+		"short hex cron secret":  {"STA_CRON_SECRET", hexSecret[:32]},
+		"base64 cron secret":     {"STA_CRON_SECRET", "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="},
+		"on Render":              {"RENDER", "true"},
+		"on Render, named":       {"RENDER", "true", "STA_ENV", "production"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Load(env(with(goodProd, kv...))); err != nil {
@@ -396,5 +427,34 @@ func TestDevelopmentSkipsTheSecretChecks(t *testing.T) {
 		"SUPABASE_ANON_KEY": "same", "SUPABASE_SERVICE_ROLE_KEY": "same", "STA_CRON_SECRET": "changeme",
 	})); err != nil {
 		t.Errorf("development refused local values: %v", err)
+	}
+}
+
+// A startup error goes to the host's log. It names the variable and the shape wanted, never
+// what was in it: somebody may have pasted a key into the wrong box.
+func TestStartupErrorsNeverShowAValue(t *testing.T) {
+	const pasted = "PASTED-by-mistake"
+	for _, name := range []string{"STA_ENV", "PORT", "SITE_URL", "SUPABASE_URL", "SUPABASE_ANON_KEY",
+		"SUPABASE_SERVICE_ROLE_KEY", "STA_CRON_SECRET", "ALLOWED_ORIGIN", "EMAIL_SITE_URL",
+		"EMAIL_UNSUBSCRIBE_URL", "HOTEL_SEARCH_ENABLED"} {
+		for _, shape := range []string{"%s", "https://%s", "http://%s.co", "ftp://%s", "https://a b/%s", "https://u:%s@a.co", "https://a.co/%%zz%s", "https://%s_.co", "https://a.co:%s", "%%%s"} {
+			v := fmt.Sprintf(shape, pasted)
+			_, err := Load(env(with(goodProd, name, v)))
+			if err == nil {
+				// A link may carry a user name, and 32 mixed characters are a secret whatever
+				// they spell. Neither is an error, so there is nothing to show.
+				if name == "EMAIL_UNSUBSCRIBE_URL" || (name == "STA_CRON_SECRET" && len(v) >= minCronSecret) {
+					continue
+				}
+				t.Errorf("%s=%s loaded", name, v)
+				continue
+			}
+			if !strings.Contains(err.Error(), name) {
+				t.Errorf("%s=%s: the error does not name it: %v", name, v, err)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "pasted") {
+				t.Errorf("%s: the error shows the value: %v", name, err)
+			}
+		}
 	}
 }
