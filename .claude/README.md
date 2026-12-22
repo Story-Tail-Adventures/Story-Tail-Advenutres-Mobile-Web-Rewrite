@@ -58,15 +58,33 @@ They enforce the two CLAUDE.md rules that are fully mechanical:
   since the PCI skill and the reviewer checklists necessarily contain the very strings it
   looks for.
 
-  It also blocks card field names (card number, CVV and the like). In `.sql` files and
-  `supabase/migrations/` any mention counts. In other files only a declaration counts:
-  - `.go`: struct fields, typed `var`s and struct tags
-  - `.kt`, `.kts`: `val`, `var` and serialization names such as `@SerialName`
-  - `.yaml`, `.yml`, `.json`: keys
+  It also blocks card field names (card number, CVV and the like) in SQL, code, config and page
+  templates, `.html` and `.tmpl` included. One name list serves every file type, and case and
+  separators do not matter. The checked types, the names it lets through on purpose and the few
+  allowed test files are listed at the top of the hook. Prose files such as `.md` are not
+  checked for names.
 
-  Names it lets through on purpose are listed in the hook. Paths are read from the repo root,
-  so a file in `.claude/worktrees/<name>/` is checked like the same file in the main tree.
-  After changing the hook, run `python3 .claude/hooks/test_pan_secret_guard.py`.
+  An Edit is checked as the full lines it changes. Paths are read from the repo root, so a file
+  in `.claude/worktrees/<name>/` is checked like the same file in the main tree.
+
+  After changing the hook, run its tests on both Pythons. The Mac's own is 3.9, and a hook that
+  cannot start does not block anything:
+
+  ```bash
+  python3 .claude/hooks/test_pan_secret_guard.py
+  /usr/bin/python3 .claude/hooks/test_pan_secret_guard.py
+  ```
+
+### What the card data hook cannot catch
+
+- **Files written by a shell command.** The hook runs on Write and Edit only.
+- **Names that hide what they hold**, such as a plain `number` field, or a name built from
+  pieces. Python and shell files are not checked for names either.
+- **A payload it cannot read.** It lets the write through and prints a warning.
+
+The hook is there to catch mistakes early. The CI scans in `.github/scripts/` are the real gate.
+
+To do: once both branches land, merge the hook's name list with `.github/scripts/card_names.py`.
 
 Test a hook directly by piping it the payload shape Claude Code sends:
 

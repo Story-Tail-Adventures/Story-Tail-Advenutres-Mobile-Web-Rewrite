@@ -8,7 +8,16 @@ mechanical block rather than a review catch. Three checks:
 
   1. a card number (Luhn-valid digits) in any file;
   2. a Stripe secret key in any file (Stripe left the stack, so there is no reason for one);
-  3. a card field name: any mention in SQL, and a DECLARATION in Go, Kotlin, YAML or JSON.
+  3. a card field name in SQL, code, config or a page template (CHECKED_TYPES). One name list
+     serves every file type.
+
+An Edit is checked as the lines it changes will read afterwards, not only as the new fragment.
+
+What this cannot catch is listed in .claude/README.md. The CI scans in .github/scripts are the
+real gate.
+
+Keep this file working on Python 3.9: that is /usr/bin/python3 on the Mac, and a hook that
+fails to start does not block anything. Keep every check linear in the size of the input.
 
 Tests: python3 .claude/hooks/test_pan_secret_guard.py
 
@@ -18,6 +27,8 @@ catching every real card number, because real PANs are Luhn-valid by constructio
 
 Exit codes: 0 = allow, 2 = deny (stderr is shown to Claude).
 """
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -79,73 +90,176 @@ CARD_FIELD = re.compile(
     re.IGNORECASE,
 )
 
-# --- Card field declarations outside SQL ---
+# --- Card field names ---
 #
-# SQL is checked for any mention of a card field. Other languages are checked only where a
-# field is DECLARED, because the word "card" is all over this repo for good reasons (UI cards,
-# the carddigits masking package, the refusal messages).
+# The text is split into names (identifiers) and whole quoted strings or labels. Each one is
+# compared to the list below after case and separators are folded away, so card_number,
+# cardNumber, "card-number" and "Card number" are all the same name. It does not matter where
+# in the code the name sits. SQL is read whole, comments included, as it always was.
 #
 # These pass, on purpose:
-#   - calls and functions: carddigits.MaskCardNumbers(x), func HasCardNumber(...)
-#   - UI and other names that hold no card data: TripCard, cardColors, cardCount
-#   - message constants: CardNumberRefusal = "..." (the name does not end in a card word)
-#   - yes/no names that start with has, is, looks or contains: HasCardNumber bool
-#   - card words inside comments and strings
-#   - the exact (file, name) pairs in ALLOWED_DECLARATIONS
-CARD_NAME = re.compile(
-    r"(?:(?:card|^cc)(?:number|num|no|pan)s?|cardsecuritycode|cvv2?|cvc2?"
-    r"|primaryaccountnumber|^(?:raw)?pan)(?:input|text|value|field|state|raw|str|string)?$"
+#   - prose about cards: "Please leave card numbers out" is a sentence, not a name
+#   - lines that are only a comment (// or #), outside SQL
+#   - UI and other names that hold no card data: TripCard, cardColors, CardNumberRefusal
+#   - camelCase names that start with a CHECK_WORDS word and end in card number: the masking
+#     and refusal helpers and their tests, such as HasCardNumber and MaskCardNumbers
+#   - the exact (file, name) pairs in ALLOWED_NAMES
+CHECKED_TYPES = (
+    ".sql", ".psql", ".go", ".kt", ".kts", ".java", ".swift",
+    ".yaml", ".yml", ".json", ".jsonc", ".json5", ".jsonl", ".ndjson", ".toml", ".xml",
+    ".plist", ".properties", ".proto", ".graphql",
+    ".html", ".htm", ".tmpl", ".gohtml", ".templ",
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx",
 )
-YES_NO_NAME = re.compile(r"^(?:[Hh]as|[Ii]s|[Ll]ooks|[Cc]ontains)(?:[A-Z]|_)")
+KEY_VALUE_TYPES = (".yaml", ".yml", ".toml", ".properties")
+MARKUP_TYPES = (".html", ".htm", ".tmpl", ".gohtml", ".templ", ".xml", ".plist")
+SLASH_COMMENT = re.compile(r"^[ \t]*//.*$", re.MULTILINE)
+HASH_COMMENT = re.compile(r"^[ \t]*#.*$", re.MULTILINE)
 
-# Go: a struct field ("CardNumber string", "ID, CVV string"), a typed var, or a struct tag.
-GO_FIELD = re.compile(
-    r"(?:^|[{;])[ \t]*(?:var[ \t]+)?([A-Za-z_]\w*(?:[ \t]*,[ \t]*[A-Za-z_]\w*)*)[ \t]+"
-    r"[*\[\]A-Za-z_][^\s;}`=]*[ \t]*(?=$|[;}`=]|//|/\*)",
-    re.MULTILINE,
+CARD_NUMBER_NAMES = {"cardnumber", "cardnumbers"}
+CARD_NAMES = CARD_NUMBER_NAMES | {
+    "cardnum", "cardnums", "cardno", "cardnos", "cardnbr", "cardpan",
+    "ccnumber", "ccnumbers", "ccnum", "ccno", "ccnbr", "ccpan",
+    "creditcard", "creditcardnumber", "debitcardnumber", "primaryaccountnumber",
+    "cvv", "cvv2", "cvc", "cvc2", "cardcvv", "cardcvc", "cccsc", "cardcsc",
+    "securitycode", "cardverificationvalue", "cardverificationcode",
+    "rawpan", "fullpan", "encryptedpan",
+}
+# Endings that do not change what the field holds: cardNumberInput, cvv_hash, cvvCode.
+NAME_TAILS = (
+    "encrypted", "enc", "hash", "hashed", "code", "input", "text", "value", "field", "state",
+    "raw", "str", "string",
 )
-GO_TAG = re.compile(r'\b[A-Za-z_]\w*:"([\w.-]+)')
-# Kotlin: val or var, and the wire name in a serialization annotation.
-KOTLIN_VALUE = re.compile(r"\b(?:val|var)\s+(?:\w+\.)?`?(\w+)`?")
-KOTLIN_WIRE = re.compile(r"@(?:\w+:)?(?:SerialName|JsonNames|SerializedName)\s*\(([^)]*)\)")
-# YAML and JSON: a key.
-YAML_KEY = re.compile(r"""(?:^|[{,])[ \t]*(?:-[ \t]+)*["']?([\w.-]+)["']?[ \t]*:(?=\s|$)""", re.MULTILINE)
-JSON_KEY = re.compile(r'"([\w.-]+)"\s*:')
+CARD_NAMES |= {name + tail for name in CARD_NAMES for tail in NAME_TAILS}
+# "pan" alone is also a camera or a gesture word, so it counts only by itself or in these.
+CARD_NAMES |= {"pannumber", "panencrypted", "panenc", "panhash", "panhashed"}
+CHECK_WORDS = {"has", "is", "looks", "contains", "mask", "find", "test"}
 
-# The masking test builds a sample number at run time and calls it "pan".
-ALLOWED_DECLARATIONS = {
-    (
-        "mobile/shared/src/commonTest/kotlin/com/storytail/adventures/domain/agent/"
-        "AgentNotificationsTest.kt",
-        "pan",
-    ),
+NAME = re.compile(r"\w+(?:-\w+)*")
+WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+RUN_TOGETHER = re.compile(r"(?<!dis)(?<!post)(?<!score)cardnumbers?$")
+NOT_ALNUM = re.compile(r"[^a-z0-9]+")
+ESCAPED_CHAR = re.compile(r"\\u([0-9a-fA-F]{4})")
+MAX_NAME = 80
+
+# Exact file, exact spelling. Add here only with a reason.
+ALLOWED_NAMES = {
+    # Tests of the masking and refusal code. They build a sample number at run time and call
+    # that local variable "pan".
+    "mobile/shared/src/commonTest/kotlin/com/storytail/adventures/domain/agent/"
+    "AgentNotificationsTest.kt": {"pan"},
+    "web/internal/domain/carddigits/carddigits_test.go": {"pan"},
+    "web/internal/domain/paylink/paylink_test.go": {"pan"},
+    "web/internal/handlers/agent/trips/paylink_test.go": {"pan"},
+    "web/internal/handlers/agent/trips/payments_test.go": {"pan"},
+    # Page tests that list the words a page must never show.
+    "web/internal/handlers/client/pages_test.go": {"card number", "cardNumber", "cvv"},
+    "web/internal/handlers/client/trip_test.go": {"card number", "cvv"},
+    # The CI step named "PAN scanner does what it claims".
+    ".github/workflows/ci.yml": {"PAN"},
 }
 
 
-def declared_names(rel: str, content: str) -> list[str]:
-    """The names a Go, Kotlin, YAML or JSON file declares. Empty for any other file."""
-    low = rel.lower()
-    if low.endswith(".go"):
-        fields = [n.strip() for m in GO_FIELD.finditer(content) for n in m.group(1).split(",")]
-        return fields + GO_TAG.findall(content)
-    if low.endswith((".kt", ".kts")):
-        wire = [n for args in KOTLIN_WIRE.findall(content) for n in re.findall(r'"([^"]+)"', args)]
-        return KOTLIN_VALUE.findall(content) + wire
-    if low.endswith((".yaml", ".yml")):
-        return YAML_KEY.findall(content) + JSON_KEY.findall(content)
-    if low.endswith(".json"):
-        return JSON_KEY.findall(content)
-    return []
+def fold(text: str) -> str:
+    return NOT_ALNUM.sub("", text.lower())
 
 
-def card_declaration(rel: str, content: str) -> str | None:
-    """The first declared name that would hold card data, or None."""
-    for name in declared_names(rel, content):
-        if YES_NO_NAME.match(name) or (rel, name) in ALLOWED_DECLARATIONS:
+def is_card_name(name: str) -> bool:
+    """True if an identifier (snake, camel, kebab or run together) names card data."""
+    if name.lower() == "pan":
+        return True
+    words = WORD.findall(name[-MAX_NAME:])
+    lowered = [w.lower() for w in words]
+    # Compare the name's ending, so billing_cvv and guestCardNumber count too. No listed name
+    # has more than five words.
+    for count in range(1, min(len(lowered), 5) + 1):
+        ending = "".join(lowered[-count:])
+        if ending in CARD_NAMES:
+            is_check = (
+                ending in CARD_NUMBER_NAMES
+                and lowered[0] in CHECK_WORDS
+                and "_" not in name
+                and "-" not in name
+            )
+            return not is_check
+    return len(lowered) == 1 and bool(RUN_TOGETHER.search(lowered[0]))
+
+
+def card_name_in(rel: str, content: str) -> str | None:
+    """The first card field name in the text, or None. Files off CHECKED_TYPES are not read."""
+    low = rel.lower().rstrip()
+    is_sql = "/supabase/migrations/" in "/" + low or low.endswith((".sql", ".psql"))
+    is_key_value = low.endswith(KEY_VALUE_TYPES)
+    if not is_sql and not low.endswith(CHECKED_TYPES):
+        return None
+    if is_sql:
+        match = CARD_FIELD.search(content)
+        if match:
+            return match.group()
+
+    allowed = ALLOWED_NAMES.get(rel, frozenset())
+    if is_key_value:
+        content = HASH_COMMENT.sub("", content)
+    elif not is_sql and not low.endswith(MARKUP_TYPES):
+        content = SLASH_COMMENT.sub("", content)
+    text = ESCAPED_CHAR.sub(lambda m: chr(int(m.group(1), 16)), content)
+    text = re.sub(r"\\[nrt]", " ", text)
+
+    for name in set(NAME.findall(text)):
+        pieces = name.split("-") if "-" in name else [name]
+        # Outside quotes, only markup and config have names with a hyphen in them.
+        if len(pieces) > 1 and (is_key_value or low.endswith(MARKUP_TYPES)):
+            pieces.append(name)
+        for piece in pieces:
+            # A piece of a hyphenated name: "pan-y" is a CSS gesture, not a card.
+            if piece != name and piece.lower() == "pan":
+                continue
+            if is_card_name(piece) and piece not in allowed:
+                return piece
+
+    # Whole quoted strings and page labels. Splitting on every quote and angle bracket looks at
+    # each stretch between two of them, so an apostrophe cannot put the pairing out of step.
+    chunks = re.split(r"[\"'`<>]", text)
+    if is_key_value:
+        chunks += re.split(r"[\n:={},]", text)
+    for chunk in set(chunks):
+        chunk = chunk.strip()
+        if not chunk or len(chunk) > MAX_NAME or chunk in allowed:
             continue
-        if CARD_NAME.search(re.sub(r"[^a-z0-9]", "", name.lower())):
-            return name
+        if fold(chunk) in CARD_NAMES or (NAME.fullmatch(chunk) and is_card_name(chunk)):
+            return chunk
     return None
+
+
+def changed_lines(target: str, tool_input: dict) -> str:
+    """
+    The full lines an Edit changes, as they will read afterwards. Empty if that cannot be
+    worked out (not an Edit, file unreadable, old text not found); the caller always checks
+    the new fragment as well.
+    """
+    old, new = tool_input.get("old_string"), tool_input.get("new_string") or ""
+    if not old:
+        return ""
+    try:
+        if os.path.getsize(target) > 20_000_000:
+            return ""
+        with open(target, encoding="utf-8", errors="replace") as handle:
+            before = handle.read()
+    except (OSError, ValueError):
+        return ""
+    parts = before.split(old, -1 if tool_input.get("replace_all") else 1)
+    after = new.join(parts)
+    lines, position, done = [], 0, 0
+    for part in parts[:-1]:
+        position += len(part)
+        stop = position + len(new)
+        if stop > done or not done:
+            begin = max(after.rfind("\n", done, position) + 1, done)
+            finish = after.find("\n", stop)
+            done = len(after) if finish < 0 else finish
+            lines.append(after[begin:done])
+        position = stop
+    return "\n".join(lines)
 
 
 def _git_root(start: str) -> str | None:
@@ -160,28 +274,40 @@ def _git_root(start: str) -> str | None:
         current = parent
 
 
-def repo_path(path: str, cwd: str) -> str:
+def relative(target: str, start: str) -> str:
+    try:
+        return os.path.relpath(target, start).replace(os.sep, "/")
+    except ValueError:
+        return target.replace(os.sep, "/")
+
+
+def repo_path(target: str, cwd: str) -> str:
     """
     The target as a path from the repo root, so a file is judged the same way whatever folder
     the session started in and whichever worktree the file is in.
 
-    A file outside the repo comes back starting with "..". It is still checked: only the
-    EXEMPT_PREFIXES skip the checks, and those only match inside the repo.
+    A file outside the repo comes back starting with "..". It is still checked.
     """
-    target = os.path.abspath(os.path.join(cwd, path))
     start = os.path.abspath(os.environ.get("CLAUDE_PROJECT_DIR") or cwd)
     root = _git_root(start) or start
     # In a worktree session the root is <main>/.claude/worktrees/<name>. Use <main>, so a
-    # file in another worktree is placed correctly too.
-    root = re.sub(r"/\.claude/worktrees/[^/]+$", "", root.replace(os.sep, "/")) or "/"
-    try:
-        rel = os.path.relpath(target, root).replace(os.sep, "/")
-    except ValueError:
-        return target.replace(os.sep, "/")
+    # file in another worktree is placed correctly too. macOS ignores letter case in file
+    # names, so the worktree folder is matched without case.
+    root = re.sub(r"(?i)/\.claude/worktrees/[^/]+$", "", root.replace(os.sep, "/")) or "/"
+    rel = relative(target, root)
     # A worktree is a full checkout one level down (see stack-boundary-guard.py).
-    while rel.startswith(".claude/worktrees/") and rel.count("/") >= 3:
+    while rel.lower().startswith(".claude/worktrees/") and rel.count("/") >= 3:
         rel = rel.split("/", 3)[3]
     return rel
+
+
+def is_exempt(rel: str, target: str, cwd: str) -> bool:
+    """
+    Skip the checks only when the path is exempt from the repo root AND from the session
+    folder. The second half keeps a session started inside docs/ or design/ fully checked.
+    """
+    from_session = relative(target, os.path.abspath(cwd))
+    return rel.startswith(EXEMPT_PREFIXES) and from_session.startswith(("..",) + EXEMPT_PREFIXES)
 
 
 def luhn_ok(digits: str) -> bool:
@@ -202,6 +328,10 @@ def main() -> int:
         payload = json.load(sys.stdin)
         tool_input = payload.get("tool_input") or {}
         path = tool_input.get("file_path") or ""
+        cwd = payload.get("cwd") or os.getcwd()
+        content = (tool_input.get("content") or "") + (tool_input.get("new_string") or "")
+        if not (isinstance(path, str) and isinstance(cwd, str) and isinstance(content, str)):
+            raise TypeError("unexpected field type")
     except Exception as err:
         # Allowed on purpose. If a Claude Code update changes the payload shape, blocking here
         # would refuse every edit, including the one that fixes this file. Say so out loud
@@ -216,13 +346,13 @@ def main() -> int:
     if not path:
         return 0
 
-    cwd = payload.get("cwd") or os.getcwd()
-    rel = repo_path(path, cwd)
-    if rel.startswith(EXEMPT_PREFIXES):
+    target = os.path.abspath(os.path.join(cwd, path))
+    rel = repo_path(target, cwd)
+    if is_exempt(rel, target, cwd):
         return 0
 
-    content = (tool_input.get("content") or "") + (tool_input.get("new_string") or "")
-    if not content:
+    content = content + "\n" + changed_lines(target, tool_input)
+    if not content.strip():
         return 0
 
     for match in PAN_CANDIDATE.finditer(strip_uuids(content)):
@@ -252,12 +382,10 @@ def main() -> int:
         )
         return 2
 
-    match = CARD_FIELD.search(content)
-    is_sql = rel.startswith("supabase/migrations/") or rel.lower().endswith(".sql")
-    name = match.group() if match and is_sql else card_declaration(rel, content)
+    name = card_name_in(rel, content)
     if name:
         print(
-            f"Card-data field name '{name}' in {rel} (CLAUDE.md rule 1).\n"
+            f"Card-data field name {name!r} in {rel} (CLAUDE.md rule 1).\n"
             "The project holds no card data and has no payment vendor: clients pay suppliers "
             "through a pay link. Bringing card fields back needs a new decision from the "
             "owner. See docs/BRD.md section 10 and docs/Data-Model.md section 18.",
