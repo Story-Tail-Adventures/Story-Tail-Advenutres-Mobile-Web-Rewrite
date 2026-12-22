@@ -990,7 +990,7 @@ the old `time_off_blocks` blob, so overlap is a constraint and not a hope.
 | `ends_on` | `date` | No | Internal | Last day away (inclusive). `ends_on >= starts_on` |
 | `label` | `text` | Yes | Internal | "Family trip". At most 80 characters |
 | `auto_reply_enabled` | `boolean` | No | Internal | Default false. Answers the first client message in each thread once per block (§12.12) |
-| `auto_reply_text` | `text` | Yes | Internal | At most 600 characters; required when enabled. Merge field `{{return_date}}` |
+| `auto_reply_text` | `text` | Yes | Internal | At most 600 characters; required when enabled. Merge field `{{return_date}}`. Refused if it holds a card number (§18.1a) |
 | `created_at` | `timestamptz` | No | Public | — |
 | `updated_at` | `timestamptz` | No | Public | — |
 
@@ -2299,7 +2299,7 @@ so a bot learns nothing, and write nothing.
 | `conversation_id` | `uuid` | No | Public | FK → Conversation |
 | `sender_user_id` | `uuid` | No | Public | FK → User |
 | `sender_role` | `user_role` enum | No | Public | Denormalized for fast filtering |
-| `body` | `text` | No | PII | Plain or markdown |
+| `body` | `text` | No | PII | Plain or markdown. Refused if it holds a card number; an emailed reply is masked before it is stored (§18.1a) |
 | `is_internal_note` | `boolean` | No | Internal | If true, only agent sees |
 | `is_auto_reply` | `boolean` | No | Public | §3.12.2 (PR 2). True for an out-of-office automatic reply (§12.12). Sent as the advisor (`sender_role = 'agent'`), shown tagged "Automatic reply" on both sides, granted to the client. Never counts as the advisor having answered: the reply-owed clock (`agent_threads_for_current_agent`) skips it |
 | `read_by_other_at` | `timestamptz` | Yes | Internal | Read receipts |
@@ -3507,9 +3507,8 @@ This section is the load-bearing security guidance for the model. It applies in 
 > **outside PCI scope**, which is stronger than the SAQ A posture this section used to
 > describe. Clients pay suppliers on the supplier's own site, through a pay link on the
 > payment milestone (§9.5). The "never store a card number" rule stays as a hard rule, now
-> wider: never accept, store, log or display one. Where a card number arrives anyway (a
-> client pastes one into a message), every copy that leaves the thread is masked as §12.7
-> and §12.8 describe. The
+> wider: never accept, store, log or display one. A message that
+> holds a card number is refused, and never stored (§18.1a, ruled 2026-12-22). The
 > subsections below are amended to match; where old text survives, it is marked superseded.
 
 ### 18.1 What Lives Where
@@ -3518,7 +3517,7 @@ This section is the load-bearing security guidance for the model. It applies in 
 
 | Data | Location | Notes |
 |---|---|---|
-| Card number (PAN), CVC, expiry | **Nowhere in this app** | The client types card details only on the supplier's own site (or a Travefy invoice). No field asks for one and no screen shows one. The one gap we cannot close: a client can paste a number into a message, and that message keeps what they typed. Every push and email copy masks it to the last four (§12.7, §12.8) |
+| Card number (PAN), CVC, expiry | **Nowhere in this app** | The client types card details only on the supplier's own site (or a Travefy invoice). No field asks for one and no screen shows one. A message holding one is refused before it is stored; one that arrives by email is masked to its last four before it is stored (§18.1a) |
 | Card brand, last 4 | **Nowhere in this app** | There is no stored card to describe |
 | Pay link (`payment_milestone.pay_url`) | Our database | Not cardholder data. Advisor-written, audited on every change (§9.5) |
 | Supplier payment confirmation (`payment_milestone.paid_reference`) | Our database | Refused if it looks like a card number (§9.5) |
@@ -3556,12 +3555,30 @@ masker that copies a client's words out of a thread find a card number the same 
   replace each span with `•••• ` and its last four digits, keeping the text around it. From each
   start the longest valid span is masked, and the search goes on after it.
 
+> **DECIDED 2026-12-22: a message that holds a card number is refused, never stored.** Until
+> now the thread kept what the sender typed and only the copies (push, email, notification)
+> were masked. Now, wherever a person is writing, the server says no before anything is written
+> and explains what to do instead: take the number out and send it again, because the advisor
+> never asks for one and payment happens on the supplier's own page. This covers a traveler's
+> message, the advisor's message and internal note, and the words of an automatic reply (they
+> become a message, §12.12). It is a 400 whose `detail` is the sentence the person reads. The
+> page and the phone keep the draft.
+>
+> **An emailed reply is the one exception.** Nobody is at a form to ask again, so `email-inbox`
+> masks the number to its last four and stores the masked words (§12.10).
+>
+> The maskers stay. They still cover a message stored before this rule, and any writer added
+> later that forgets the guard.
+
 | Where | Refuses or masks | Code |
 |---|---|---|
 | `payment_milestone` pay link, confirmation, note | Refuses | SQL `public.text_has_card_digits`; Edge `hasCardNumber` (`_shared/cardDigits.ts`, via `payLink.ts`); web `looksLikeCardNumber` (`lib/trips/payLink.ts`) |
 | `lead_message.body`, `lead.phone`, `lead.close_note` (§11, 2026-10-21) | Refuses | SQL CHECKs on `public.text_has_card_digits`; Edge `hasCardNumber` in `_shared/lead.ts`. A message box open to anyone is where a card number is most likely to be pasted, and nothing has been stored yet, so refusing keeps it out entirely |
+| `message.body` from a traveler (`trip-message`) and from the advisor, internal notes included (`agent-message`) (§12.2, 2026-12-22) | Refuses | Go `carddigits.HasCardNumber`, via `tripmessage` and `message.ReadMessageBody` |
+| `agent_time_off.auto_reply_text` (§12.12, 2026-12-22) | Refuses | Go `carddigits.HasCardNumber`, via `agentsettings.ReadAutoReply` |
+| `message.body` from an emailed reply (§12.10) | Masks, before it is stored | Go `carddigits.MaskCardNumbers` in `emailinbox` |
 | Web push and FCM message body (§12.7) | Masks | `maskCardNumbers` in `_shared/cardDigits.ts`, re-exported by `push.ts` |
-| Email outbox body and subject, inbound reply text (§12.8) | Masks | the same `maskCardNumbers` (`email.ts`, `email-inbox`) |
+| Email outbox body and subject (§12.8) | Masks | the same `maskCardNumbers` (`email.ts`) |
 | Phone notification text | Masks | `maskCardNumbers` in mobile `domain/agent/AgentNotifications.kt` |
 
 A number that fails Luhn (a long supplier reference, or a card typed with a wrong digit) is

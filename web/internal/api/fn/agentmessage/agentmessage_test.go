@@ -3,13 +3,16 @@ package agentmessage
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 )
@@ -118,6 +121,36 @@ func TestValidation(t *testing.T) {
 		}
 		if len(db.calls) != 0 {
 			t.Errorf("%s reached the database", c.body)
+		}
+	}
+}
+
+// cardNumber is a Luhn-valid number built at run time: the repo's guard refuses one in source.
+func cardNumber(t *testing.T) string {
+	t.Helper()
+	for d := 0; d <= 9; d++ {
+		if n := "4" + strings.Repeat("1", 14) + strconv.Itoa(d); carddigits.LuhnValid(n) {
+			return n
+		}
+	}
+	t.Fatal("no check digit")
+	return ""
+}
+
+// A message and an internal note alike: both are rows in the thread.
+func TestAgentMessageRefusesCardNumber(t *testing.T) {
+	card := cardNumber(t)
+	for _, note := range []string{"false", "true"} {
+		for _, text := range []string{"Use " + card, card[:4] + "-" + card[4:8] + "-" + card[8:12] + "-" + card[12:]} {
+			db := &fakeDB{}
+			_, _, err := run(t, db, `{"op":"send","conversationId":"`+conv+`","body":"`+text+`","internalNote":`+note+`,"messageId":"`+msgID+`"}`)
+			p, ok := problem.As(err)
+			if !ok || p.Status != 400 || p.Detail != message.CardNumberRefusalAdvisor {
+				t.Errorf("note %s: %v", note, err)
+			}
+			if len(db.calls) != 0 || len(db.audits) != 0 {
+				t.Errorf("note %s: a refused message reached the database: %v %v", note, len(db.calls), len(db.audits))
+			}
 		}
 	}
 }

@@ -2,10 +2,14 @@ package agentsettings
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 )
 
 // The two Deno tests in supabase/functions/_shared/agentAlerts_test.ts that exercise
@@ -57,5 +61,22 @@ func TestReadAutoReplyWordsRequiredWhenOnOnlyReturnDate(t *testing.T) {
 	} {
 		_, err := ReadAutoReply(tc.enabled, str(tc.text))
 		mustBadRequest(t, err, tc.text)
+	}
+}
+
+// The words become a message in every thread that writes in, so they follow the message rule.
+func TestReadAutoReplyRefusesCardNumber(t *testing.T) {
+	card := ""
+	for d := 0; d <= 9 && card == ""; d++ { // built at run time: the repo's guard refuses one in source
+		if n := "4" + strings.Repeat("1", 14) + strconv.Itoa(d); carddigits.LuhnValid(n) {
+			card = n
+		}
+	}
+	for _, on := range []bool{true, false} { // off as well: the words are kept for later
+		_, err := ReadAutoReply(js.BoolValue(on), str("Back {{return_date}}. Use "+card))
+		p, ok := problem.As(err)
+		if !ok || p.Status != 400 || p.Detail != message.CardNumberRefusalAdvisor {
+			t.Errorf("on %v: %v", on, err)
+		}
 	}
 }

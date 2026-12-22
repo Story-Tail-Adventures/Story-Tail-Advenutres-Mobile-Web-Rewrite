@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
@@ -24,8 +25,19 @@ const MaxMessageBody = 8000
 // refuses more.
 const MaxArchive = 100
 
+// A message that holds a card number is refused and never stored (Data-Model §18.1a, ruled
+// 2026-12-22). The two sentences say what to do instead, without blame: a long booking number
+// can look like a card by chance, so they say "looks like".
+const (
+	// CardNumberRefusal is what a traveler reads.
+	CardNumberRefusal = "This looks like it has a card number in it. To keep your card safe, please take the number out and send it again. Gyasi will never ask for one in a message, and you always pay on the supplier's own page."
+	// CardNumberRefusalAdvisor is what the advisor reads, for a message, an internal note or an
+	// automatic reply.
+	CardNumberRefusalAdvisor = "This looks like it has a card number in it, and card numbers can't be saved here. Please take the number out and try again. Travelers pay on the supplier's own page."
+)
+
 // ReadMessageBody is readMessageBody: a message body, trimmed, something in it, under the
-// ceiling.
+// ceiling, with no card number in it.
 func ReadMessageBody(value js.Value) (string, error) {
 	body := ""
 	if s, ok := value.Str(); ok {
@@ -36,6 +48,9 @@ func ReadMessageBody(value js.Value) (string, error) {
 	}
 	if js.Len(body) > MaxMessageBody {
 		return "", problem.BadRequest("Keep it under " + thousands(MaxMessageBody) + " characters.")
+	}
+	if carddigits.HasCardNumber(body) {
+		return "", problem.BadRequest(CardNumberRefusalAdvisor)
 	}
 	return body, nil
 }

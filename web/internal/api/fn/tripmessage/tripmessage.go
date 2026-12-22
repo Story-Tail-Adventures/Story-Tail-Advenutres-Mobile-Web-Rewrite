@@ -13,9 +13,8 @@
 // a failure between them leaves a stale preview or an attachment-less message. Kept as Deno
 // had it.
 //
-// CARD DIGITS. The Deno function neither refuses nor masks card numbers in a message; it
-// stores the text as the traveler wrote it, and so does this port. (Push text is masked where
-// it is built, in _shared/push.ts, not here.)
+// CARD DIGITS. A message that holds a card number is refused before anything is written
+// (Data-Model §18.1a, ruled 2026-12-22). The Deno function stored the text as it was typed.
 package tripmessage
 
 import (
@@ -33,7 +32,9 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/guard"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/audit"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/trip"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
@@ -206,6 +207,9 @@ func parse(p js.Value, now time.Time) (request, error) {
 	if js.Len(req.Body) > maxBody {
 		return req, problem.BadRequest("Keep it under " + strconv.Itoa(maxBody) + " characters.")
 	}
+	if carddigits.HasCardNumber(req.Body) {
+		return req, problem.BadRequest(message.CardNumberRefusal)
+	}
 
 	atts, err := normaliseAttachments(p.Get("attachmentDocumentIds"))
 	if err != nil {
@@ -234,6 +238,11 @@ func normaliseAttachments(v js.Value) ([]string, error) {
 	}
 	if len(ids) != len(items) {
 		return nil, problem.BadRequest("attachmentDocumentIds must be strings.")
+	}
+	for _, s := range ids {
+		if !uuid.IsUUID(s) {
+			return nil, problem.BadRequest("attachmentDocumentIds must be document ids.")
+		}
 	}
 	// [...new Set(ids)]: first occurrence wins its place.
 	seen := make(map[string]bool, len(ids))

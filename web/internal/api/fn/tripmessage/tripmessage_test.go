@@ -1,19 +1,114 @@
 package tripmessage
 
 import (
+	"io"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 )
 
 var now = time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+
+const (
+	docA = "0195a2c0-0000-7000-8000-00000000000a"
+	docB = "0195a2c0-0000-7000-8000-00000000000b"
+	docC = "0195a2c0-0000-7000-8000-00000000000c"
+)
+
+// cardNumber is a Luhn-valid number built at run time: the repo's guard refuses one in source.
+func cardNumber(t *testing.T) string {
+	t.Helper()
+	for d := 0; d <= 9; d++ {
+		if n := "4" + strings.Repeat("1", 14) + strconv.Itoa(d); carddigits.LuhnValid(n) {
+			return n
+		}
+	}
+	t.Fatal("no check digit")
+	return ""
+}
+
+// signedInClient is a Deps whose sign-in answers as a client and whose database refuses
+// everything else, so a test can say what was never reached.
+func signedInClient(t *testing.T) (*edge.Deps, *[]string) {
+	t.Helper()
+	const user = "0195a2c0-0000-7000-8000-0000000000aa"
+	reached := &[]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/user"):
+			_, _ = io.WriteString(w, `{"id":"`+user+`"}`)
+		case strings.HasSuffix(r.URL.Path, "/platform_user"):
+			_, _ = io.WriteString(w, `[{"id":"`+user+`","role":"client","agent_id":null,"client_id":"`+user+`","account":{"locked_at":null}}]`)
+		default:
+			*reached = append(*reached, r.Method+" "+r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &edge.Deps{
+		DB:   service.New(srv.URL, "k", nil),
+		Auth: supa.New(srv.URL, "anon", nil),
+		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:  func() time.Time { return now },
+	}, reached
+}
+
+func post(d *edge.Deps, in string) error {
+	r := httptest.NewRequest("POST", "/functions/v1/trip-message", strings.NewReader(in))
+	r.Header.Set("Authorization", "Bearer token")
+	_, err := Func(d, r)
+	return err
+}
+
+func TestTripMessageRefusesCardNumber(t *testing.T) {
+	card := cardNumber(t)
+	d, reached := signedInClient(t)
+	for _, text := range []string{
+		"My card is " + card,
+		card[:4] + " " + card[4:8] + " " + card[8:12] + " " + card[12:],
+		"ref" + card[:4] + "-" + card[4:8] + "-" + card[8:12] + "-" + card[12:] + ", thanks!",
+	} {
+		err := post(d, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+text+`"}`)
+		wantDetail(t, err, 400, message.CardNumberRefusal)
+	}
+	if len(*reached) != 0 {
+		t.Errorf("a refused message reached the database: %v", *reached)
+	}
+
+	// A long reference that is not a card number still goes through the check.
+	last := (int(card[15]-'0') + 1) % 10
+	ref := card[:15] + strconv.Itoa(last)
+	if _, err := parse(body(t, `{"messageId":"`+uuid.NewAt(now)+`","body":"Booking `+ref+`"}`), now); err != nil {
+		t.Errorf("a booking reference was refused: %v", err)
+	}
+}
+
+func TestAttachmentIdsMustBeUUIDs(t *testing.T) {
+	d, reached := signedInClient(t)
+	for _, bad := range []string{"", "a", docA + ",x", docA + `)`, "null"} {
+		err := post(d, `{"messageId":"`+uuid.NewAt(now)+`","body":"hi","attachmentDocumentIds":["`+docB+`","`+bad+`"]}`)
+		wantDetail(t, err, 400, "attachmentDocumentIds must be document ids.")
+	}
+	if len(*reached) != 0 {
+		t.Errorf("a refused message reached the database: %v", *reached)
+	}
+}
 
 func body(t *testing.T, s string) js.Value {
 	t.Helper()
@@ -75,14 +170,14 @@ func TestParseRefusals(t *testing.T) {
 
 func TestParseAccepts(t *testing.T) {
 	id := uuid.NewAt(now.Add(-59 * time.Minute))
-	got, err := parse(body(t, `{"messageId":"`+id+`","body":"  hello  ","attachmentDocumentIds":["b","a","b","c","a"]}`), now)
+	got, err := parse(body(t, `{"messageId":"`+id+`","body":"  hello  ","attachmentDocumentIds":["`+docB+`","`+docA+`","`+docB+`","`+docC+`","`+docA+`"]}`), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.MessageID != id || got.Body != "hello" || got.TripGiven || got.TripID != nil || got.ConversationID != nil {
 		t.Errorf("got %+v", got)
 	}
-	if !reflect.DeepEqual(got.Attachments, []string{"b", "a", "c"}) {
+	if !reflect.DeepEqual(got.Attachments, []string{docB, docA, docC}) {
 		t.Errorf("attachments %v", got.Attachments)
 	}
 
