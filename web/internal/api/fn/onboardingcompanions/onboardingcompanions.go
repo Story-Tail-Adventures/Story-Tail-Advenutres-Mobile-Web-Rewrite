@@ -16,7 +16,8 @@
 //
 // REMOVE ARCHIVES (Data-Model §20.1). An id that is not on their list is a 404, the same
 // answer for somebody else's row and for no row, so a guessed uuid is never confirmed. One they
-// already removed is a 200 again. An audit row is written only when a row changed.
+// already removed is a 200 again. Each removal leaves one audit row: a retry after the row was
+// archived but not recorded writes the missing one.
 //
 // AUDITED although rule 3 does not name the table: a companion's details belong to a THIRD
 // PARTY who has no account. Field names only, never values.
@@ -34,6 +35,7 @@ import (
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/guard"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/keylock"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/audit"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
@@ -284,8 +286,18 @@ func saveCompanion(ctx context.Context, db *service.Client, clientID string, bod
 // notOnList is the one answer for somebody else's companion and for no companion at all.
 func notOnList() error { return problem.NotFound("That companion is not on your list.") }
 
-// removeCompanion archives a companion on this client's list, and audits only what changed.
+// removing makes one client's removals take turns, so two clicks cannot both find the audit row
+// missing. Within one running copy of the server, like every keylock.
+var removing keylock.Set
+
+// removeCompanion archives a companion on this client's list and leaves exactly one audit row.
 func removeCompanion(ctx context.Context, db *service.Client, clientID, id string, c *caller.Context, now string) error {
+	unlock, err := removing.Lock(ctx, clientID)
+	if err != nil {
+		return fmt.Errorf("companion removal gave up waiting: %w", err)
+	}
+	defer unlock()
+
 	var row struct {
 		ArchivedAt *string `json:"archived_at"`
 	}
@@ -296,24 +308,31 @@ func removeCompanion(ctx context.Context, db *service.Client, clientID, id strin
 	if !found {
 		return notOnList()
 	}
-	if row.ArchivedAt != nil {
-		return nil // a second click: already done, and already audited
-	}
 
-	var archived []struct {
-		ID string `json:"id"`
+	changed := false
+	if row.ArchivedAt == nil {
+		var archived []struct {
+			ID string `json:"id"`
+		}
+		if err := db.From("companion").Eq("id", id).Eq("client_id", clientID).Is("archived_at", nil).
+			Select("id").Update(ctx, js.O("archived_at", now), &archived); err != nil {
+			return fmt.Errorf("companion archive failed: %w", err)
+		}
+		changed = len(archived) > 0
 	}
-	if err := db.From("companion").Eq("id", id).Eq("client_id", clientID).Is("archived_at", nil).
-		Select("id").Update(ctx, js.O("archived_at", now), &archived); err != nil {
-		return fmt.Errorf("companion archive failed: %w", err)
-	}
-	if len(archived) == 0 {
-		return nil // another tab removed it between the read and the write
+	metadata := js.O("source", "onboarding-companions")
+	if !changed {
+		// Archived before this request: a second click, or a retry after the audit row failed.
+		recorded, err := guard.AuditExists(ctx, db, "companion.archived", "companion", id)
+		if err != nil || recorded {
+			return err
+		}
+		metadata = metadata.Set("recorded_late", true)
 	}
 	return audit.Write(ctx, db, c, audit.Spec{
 		EventType:    "companion.archived",
 		TargetEntity: "companion",
 		TargetID:     id,
-		Metadata:     js.O("source", "onboarding-companions"),
+		Metadata:     metadata,
 	})
 }
