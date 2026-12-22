@@ -1,3 +1,4 @@
+import java.net.URI
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -171,11 +172,46 @@ tasks.matching { it.name.startsWith("compile") }
     .configureEach { dependsOn(generateSupabaseConfig) }
 
 /**
- * Stops a release build that has no Go service address, or is otherwise set up for the local
- * stack. A debug build never runs this, so a blank supabase.functionsUrl still works there.
+ * What a release build needs from local.properties. Hosts are compared after parsing: the app adds
+ * /functions/v1 to supabase.functionsUrl itself, so one Supabase host spelled another way (a port,
+ * a path, capitals) would still send every call to functions that are no longer there.
  *
- * Names what is wrong and never prints a value: build logs get shared.
+ * Names what is wrong and never repeats a value: build logs get shared.
  */
+object ReleaseConfigRules {
+    private val SUPABASE_HOSTS = listOf("supabase.co", "supabase.in")
+
+    /** Null for anything that does not parse as https, a stray space included. */
+    private fun httpsUri(text: String): URI? =
+        runCatching { URI(text) }.getOrNull()?.takeIf { it.scheme.equals("https", ignoreCase = true) }
+
+    /** Lower-cased, and without the trailing dot that names the same host. */
+    private fun hostOf(uri: URI?): String? = uri?.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() }
+
+    fun problems(supabaseUrl: String, functionsUrl: String, hasAnonKey: Boolean): List<String> = buildList {
+        val supabaseHost = hostOf(httpsUri(supabaseUrl))
+        val functions = httpsUri(functionsUrl)
+        val functionsHost = hostOf(functions)
+        if (supabaseHost == null) add("supabase.url must be the https:// address of the live Supabase project.")
+        if (!hasAnonKey) add("supabase.anonKey is missing.")
+        when {
+            functionsUrl.isBlank() -> add("supabase.functionsUrl is missing. Set it to the https:// address of the Go service.")
+            functions == null || functionsHost == null ->
+                add("supabase.functionsUrl must be a plain https:// address with nothing before or after it, not even a space.")
+            else -> {
+                if (functionsHost == supabaseHost || SUPABASE_HOSTS.any { functionsHost.endsWith(it) }) {
+                    add("supabase.functionsUrl is a Supabase address. Set it to the https:// address of the Go service.")
+                }
+                if ('@' in functions.rawAuthority) add("supabase.functionsUrl must not carry a user name.")
+                if (functions.rawPath !in listOf("", "/") || functions.rawQuery != null || functions.rawFragment != null) {
+                    add("supabase.functionsUrl must stop at the host. The app adds /functions/v1 itself.")
+                }
+            }
+        }
+    }
+}
+
+/** Stops a release build that is not set up for production. A debug build never runs this. */
 abstract class CheckReleaseSupabaseConfig : DefaultTask() {
     @get:Input abstract val supabaseUrl: Property<String>
     @get:Input abstract val functionsUrl: Property<String>
@@ -183,18 +219,7 @@ abstract class CheckReleaseSupabaseConfig : DefaultTask() {
 
     @TaskAction
     fun check() {
-        val url = supabaseUrl.get().trim().trimEnd('/')
-        val functions = functionsUrl.get().trim().trimEnd('/')
-        val problems = buildList {
-            if (!url.startsWith("https://")) add("supabase.url must be the https:// address of the live Supabase project.")
-            if (!hasAnonKey.get()) add("supabase.anonKey is missing.")
-            when {
-                functions.isEmpty() -> add("supabase.functionsUrl is missing. Set it to the https:// address of the Go service.")
-                !functions.startsWith("https://") -> add("supabase.functionsUrl must start with https://.")
-                functions.equals(url, ignoreCase = true) ->
-                    add("supabase.functionsUrl is the Supabase address. Set it to the https:// address of the Go service.")
-            }
-        }
+        val problems = ReleaseConfigRules.problems(supabaseUrl.get(), functionsUrl.get(), hasAnonKey.get())
         if (problems.isNotEmpty()) {
             throw GradleException(
                 "This release build is not set up. Fix these in mobile/local.properties " +
@@ -202,6 +227,52 @@ abstract class CheckReleaseSupabaseConfig : DefaultTask() {
             )
         }
     }
+}
+
+/**
+ * The test for [ReleaseConfigRules]. It lives here because the rule is build code, which the host
+ * tests cannot see; testAndroidHostTest depends on it, so CI runs it. Every host is made up.
+ */
+abstract class TestReleaseConfigRules : DefaultTask() {
+    @TaskAction
+    fun run() {
+        val supabase = "https://madeup.supabase.co"
+        val go = "https://go.example.com"
+        val good = listOf(go, "$go/", "$go:8443", "HTTPS://GO.example.com")
+        val bad = listOf(
+            // Blank, not an address, or not https.
+            "", " ", "go.example.com", "http://go.example.com", "https://", "https:go.example.com", "$go ", " $go",
+            // A Supabase host, however it is spelled.
+            supabase, "$supabase/", "$supabase/functions/v1", "$supabase:443", "$supabase:443/functions/v1",
+            "https://other.supabase.co", "https://other.supabase.co/functions/v1", "https://other.supabase.co:8443",
+            "https://OTHER.Supabase.CO", "https://other.supabase.co.", "https://other.supabase.in",
+            "https://supabase.co", "https://SUPABASE.in:443",
+            // User info, which moves the real host to the right of the @.
+            "https://go.example.com@other.supabase.co", "https://user@go.example.com",
+            "https://user:pw@go.example.com", "https://@go.example.com",
+            // More than an origin on the right host.
+            "$go/functions/v1", "$go//", "$go/?", "$go?a=b", "$go#a", "$go/#",
+        )
+        val wrong = buildList {
+            for (url in good) if (ReleaseConfigRules.problems(supabase, url, true).isNotEmpty()) add("refused: '$url'")
+            for (url in bad) if (ReleaseConfigRules.problems(supabase, url, true).isEmpty()) add("allowed: '$url'")
+            // A Supabase project on its own domain is still the wrong place, on any port.
+            for (url in listOf("https://api.example.com", "https://API.example.com.:443")) {
+                if (ReleaseConfigRules.problems("https://api.example.com", url, true).isEmpty()) add("allowed the Supabase host: '$url'")
+            }
+            for (url in listOf("", "http://madeup.supabase.co", "madeup.supabase.co", "https://")) {
+                if (ReleaseConfigRules.problems(url, go, true).isEmpty()) add("allowed supabase.url '$url'")
+            }
+            if (ReleaseConfigRules.problems(supabase, go, false).isEmpty()) add("allowed a missing supabase.anonKey")
+            val leaks = (ReleaseConfigRules.problems("http://secret.example", "https://secret.example/x?y", false))
+            if (leaks.any { "secret" in it }) add("a message repeats a value")
+        }
+        if (wrong.isNotEmpty()) throw GradleException("ReleaseConfigRules:\n" + wrong.joinToString("\n") { "  - $it" })
+    }
+}
+
+val testReleaseConfigRules by tasks.registering(TestReleaseConfigRules::class) {
+    description = "Tests the rules a release build's local.properties has to meet."
 }
 
 val checkReleaseSupabaseConfig by tasks.registering(CheckReleaseSupabaseConfig::class) {
@@ -220,6 +291,7 @@ tasks.matching { it.name.startsWith("linkRelease") }
 
 // BackupRulesTest reads these, so a change to one has to re-run it.
 tasks.matching { it.name == "testAndroidHostTest" }.configureEach {
+    dependsOn(testReleaseConfigRules)
     inputs.files(
         "../androidApp/build.gradle.kts",
         "../androidApp/src/main/AndroidManifest.xml",

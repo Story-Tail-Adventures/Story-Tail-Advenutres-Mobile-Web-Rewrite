@@ -14,8 +14,9 @@ supabase.anonKey=<ANON_KEY from `supabase status`>
 
 # The address of the Go service, which answers every /functions/v1/{name} call the app makes
 # (messages, documents, onboarding and the rest). No path: the app adds /functions/v1 itself.
-#   Release build: REQUIRED, and https. The build stops with a message if it is missing or is
-#   the same as supabase.url. supabase.url must be https then too.
+#   Release build: REQUIRED, and https, with nothing after the host. The build stops with a
+#   message if it is missing, has a path, or is any supabase.co or supabase.in address or the
+#   same host as supabase.url. supabase.url must be https then too.
 #   Debug build: optional. Left out, those calls go to supabase.url, where nothing answers them
 #   any more. For local work, run the Go service (web/) and use http://10.0.2.2:8080.
 # supabase.functionsUrl=https://<go service host>
