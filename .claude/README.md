@@ -20,7 +20,8 @@ overrides.
 │   └── brand-voice-reviewer.md ← reviews user-facing copy against Design-System §2
 ├── hooks/
 │   ├── stack-boundary-guard.py ← blocks Kotlin in web/, React in mobile/, etc.
-│   └── pan-secret-guard.py     ← blocks card numbers and Stripe secret keys
+│   ├── pan-secret-guard.py     ← blocks card numbers, card field names and Stripe secret keys
+│   └── test_pan_secret_guard.py ← tests for the hook above
 └── skills/
     ├── new-screen/             ← implement a Screen Inventory screen
     ├── new-entity/             ← add a Data Model entity end-to-end
@@ -56,6 +57,16 @@ They enforce the two CLAUDE.md rules that are fully mechanical:
   keeps it from firing on timestamps and IDs. `.claude/`, `docs/` and `design/` are exempt,
   since the PCI skill and the reviewer checklists necessarily contain the very strings it
   looks for.
+
+  It also blocks card field names (card number, CVV and the like). In `.sql` files and
+  `supabase/migrations/` any mention counts. In other files only a declaration counts:
+  - `.go`: struct fields, typed `var`s and struct tags
+  - `.kt`, `.kts`: `val`, `var` and serialization names such as `@SerialName`
+  - `.yaml`, `.yml`, `.json`: keys
+
+  Names it lets through on purpose are listed in the hook. Paths are read from the repo root,
+  so a file in `.claude/worktrees/<name>/` is checked like the same file in the main tree.
+  After changing the hook, run `python3 .claude/hooks/test_pan_secret_guard.py`.
 
 Test a hook directly by piping it the payload shape Claude Code sends:
 
