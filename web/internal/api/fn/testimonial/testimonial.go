@@ -40,7 +40,8 @@ const (
 
 	alreadySent = "This reflection is already with Gyasi. Message him to change it."
 	// saveRefusal does not say which clash it was: naming it would confirm somebody else's id.
-	saveRefusal = "We couldn't save your reflection just now. Copy your words, reload the page, and try again."
+	// The web and the phone both show it, so it says what to do in words that fit either.
+	saveRefusal = "We couldn't save your reflection just now. Copy your words first, then go back, open it again and paste them in."
 )
 
 // request is the parsed body.

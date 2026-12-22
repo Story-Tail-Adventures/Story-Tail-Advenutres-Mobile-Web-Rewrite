@@ -27,6 +27,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/keylock"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/audit"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
@@ -43,9 +44,19 @@ const (
 	maxPerHour = 5
 	maxPerDay  = 20
 
-	hourlyRefusal = "Gyasi has your last few requests and will look at each one. Give it an hour, then send the next. If it can't wait, send a message instead."
-	dailyRefusal  = "Gyasi has all of today's requests and will look at each one. Send the next one tomorrow, or send a message if it can't wait."
+	// The two sentences promise nothing about the earlier requests: the advisor may have answered
+	// or closed them already. "A day" and not "tomorrow", since the window is 24 hours.
+	hourlyRefusal = "That's a few requests close together. Give it an hour, then send the next one. If it can't wait, send Gyasi a message instead."
+	dailyRefusal  = "That's as many requests as we can take in one day. Give it a day, then send the next one. If it can't wait, send Gyasi a message instead."
+	repeatRefusal = "That request has already been sent."
+
+	// writeTime is how long the writes of one request may take once they start.
+	writeTime = 30 * time.Second
 )
+
+// sending makes one client's requests take turns, so the limit is checked against what is
+// already in and not against what is about to be.
+var sending keylock.Set
 
 // Func is the function.
 func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
@@ -91,17 +102,55 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 		return nil, problem.NotFound("No client record for this account.")
 	}
 
-	if err := checkLimit(ctx, d.DB, client.ID, d.Now()); err != nil {
+	if err := create(ctx, d, c, client.ID, client.AgentID, input, cuts); err != nil {
 		return nil, err
 	}
+
+	// §3.12.3: tell the advisor (push and/or email, by their switches and hours). A failure
+	// costs the alert, never the traveler's request.
+	if err := d.DB.RPC(ctx, "alert_quote_request", js.O("p_trip_id", input.TripID), nil); err != nil {
+		d.Log.Error("quote-request advisor alert failed", "db_code", dbCode(err))
+	}
+
+	return &edge.Reply{Status: http.StatusCreated, Body: js.O("tripId", input.TripID, "status", "inquiry")}, nil
+}
+
+// create checks that this is a new request and within the limit, then writes the trip, its
+// component and its audit row. One client's requests run through here one at a time.
+func create(ctx context.Context, d *edge.Deps, c *caller.Context, clientID, agentID string, input quote.QuoteInput, cuts writeCuts) error {
+	unlock, err := sending.Lock(ctx, clientID)
+	if err != nil {
+		return fmt.Errorf("quote request gave up waiting: %w", err)
+	}
+	defer unlock()
+
+	// A retry of a request that landed: said first, so it never reads as over the limit.
+	var sent struct {
+		ID string `json:"id"`
+	}
+	found, err := d.DB.From("trip").Select("id").Eq("id", input.TripID).Eq("client_id", clientID).MaybeSingle(ctx, &sent)
+	if err != nil {
+		return fmt.Errorf("repeat check failed: %w", err)
+	}
+	if found {
+		return problem.BadRequest(repeatRefusal)
+	}
+	if err := checkLimit(ctx, d.DB, c.PlatformUserID, d.Now()); err != nil {
+		return err
+	}
+
+	// From here on the caller going away changes nothing: a trip whose audit row was never
+	// written would be a trip the limit does not see.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTime)
+	defer cancel()
 
 	tripID := input.TripID
 	componentID := uuid.New()
 
 	err = d.DB.From("trip").Insert(ctx, js.O(
 		"id", tripID,
-		"client_id", client.ID,
-		"agent_id", client.AgentID,
+		"client_id", clientID,
+		"agent_id", agentID,
 		"title", cuts.title,
 		"trip_type", input.TripType,
 		// status is left to its DEFAULT of 'inquiry': that default IS the "awaiting a quote"
@@ -113,12 +162,13 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 		"notes", cuts.notes,
 	), nil)
 	if err != nil {
-		// A duplicate id is a retried submission: the trip already exists.
+		// A duplicate id is a retried submission: the trip already exists. Another running copy
+		// of the server may have written it since the check above.
 		var se *service.Error
 		if errors.As(err, &se) && se.Code == "23505" {
-			return nil, problem.BadRequest("That request has already been sent.")
+			return problem.BadRequest(repeatRefusal)
 		}
-		return nil, fmt.Errorf("trip insert failed: %w", err)
+		return fmt.Errorf("trip insert failed: %w", err)
 	}
 
 	componentErr := d.DB.From("trip_component").Insert(ctx, js.O(
@@ -140,33 +190,28 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 		d.Log.Error("quote-request component insert failed", "db_code", dbCode(componentErr))
 	}
 
-	if err := audit.Write(ctx, d.DB, c, audit.Spec{
-		EventType:    "trip.inquiry_created",
+	return audit.Write(ctx, d.DB, c, audit.Spec{
+		EventType:    "trip.inquiry_created", // checkLimit counts these rows
 		TargetEntity: "trip",
 		TargetID:     tripID,
 		// Not the snapshot: an audit row is a trail, not a copy of the payload.
 		Metadata: js.O("kind", input.Kind, "apiSource", input.APISource, "componentWritten", componentErr == nil),
-	}); err != nil {
-		return nil, err
-	}
-
-	// §3.12.3: tell the advisor (push and/or email, by their switches and hours). A failure
-	// costs the alert, never the traveler's request.
-	if err := d.DB.RPC(ctx, "alert_quote_request", js.O("p_trip_id", tripID), nil); err != nil {
-		d.Log.Error("quote-request advisor alert failed", "db_code", dbCode(err))
-	}
-
-	return &edge.Reply{Status: http.StatusCreated, Body: js.O("tripId", tripID, "status", "inquiry")}, nil
+	})
 }
 
-// checkLimit answers 429 when this client has sent all the quote requests the limit allows,
-// counted from their trips still in inquiry (archived ones included). A count that fails stops
-// the request rather than letting it past the limit.
+// checkLimit answers 429 when this client has sent all the quote requests the limit allows. A
+// count that fails stops the request rather than letting it past the limit.
 //
-// A SOFT LIMIT: the count and the insert are two round trips, so a few requests sent at the
-// same instant can each see room and go one or two over. That is fine for what this guards,
-// which is a flood of trips and alerts, and a lock would cost more than it saves.
-func checkLimit(ctx context.Context, db *service.Client, clientID string, now time.Time) error {
+// IT COUNTS THE AUDIT ROWS, one trip.inquiry_created per request, by the account that sent it.
+// Only this function writes that event, and audit rows are never changed or deleted, so a request
+// still counts after the advisor has moved, cancelled or archived the trip, and a trip the advisor
+// made by hand never does. The trip row itself does not say who made it. The one gap: a trip
+// whose audit insert failed (the caller was told 500) is not counted.
+//
+// The caller holds this client's turn, so the count and the insert cannot interleave WITHIN ONE
+// RUNNING COPY of the server. Two copies, as during a deploy, could each let a few through.
+// Closing that takes one SQL function that counts and inserts together.
+func checkLimit(ctx context.Context, db *service.Client, platformUserID string, now time.Time) error {
 	for _, l := range []struct {
 		window  time.Duration
 		max     int64
@@ -175,7 +220,7 @@ func checkLimit(ctx context.Context, db *service.Client, clientID string, now ti
 		{24 * time.Hour, maxPerDay, dailyRefusal}, // first: when both are full, tomorrow is the true answer
 		{time.Hour, maxPerHour, hourlyRefusal},
 	} {
-		n, err := db.From("trip").Select("id").Eq("client_id", clientID).Eq("status", "inquiry").
+		n, err := db.From("audit_event").Select("id").Eq("actor_user_id", platformUserID).Eq("event_type", "trip.inquiry_created").
 			Gte("created_at", js.ISOString(now.Add(-l.window))).Count(ctx)
 		if err != nil {
 			return fmt.Errorf("quote request count failed: %w", err)

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,17 +30,35 @@ const (
 type Call struct {
 	Method, Table string // Table is "rpc/name" for a function call
 	Query         url.Values
+	Header        http.Header
 	Body          string
 }
 
 // Is reports whether the call is this method on this table.
 func (c Call) Is(method, table string) bool { return c.Method == method && c.Table == table }
 
+// Merges reports whether the call is an upsert, a POST that changes a row already holding the
+// key. A plain insert goes to the same address with the same body: only the Prefer header tells
+// the two apart.
+func (c Call) Merges() bool {
+	return c.Method == http.MethodPost && strings.Contains(c.Header.Get("Prefer"), "resolution=")
+}
+
+// Unexpected fails the test for a call it has no answer for, and answers 500. It is what a fake's
+// default case should do: an easy "fine" there hides a write nobody meant.
+func Unexpected(t testing.TB, w http.ResponseWriter, c Call) {
+	t.Helper()
+	t.Errorf("unexpected call: %s %s?%s", c.Method, c.Table, c.Query.Encode())
+	w.WriteHeader(http.StatusInternalServerError)
+}
+
 // SignedInClient is a Deps whose caller is signed in as ClientID. answer replies to everything
-// after sign-in; nil answers 500, for a test that says the database was never reached.
+// after sign-in; nil answers 500, for a test that says the database was never reached. Requests
+// may run at the same time: the recording is guarded, and answer has to guard its own state.
 func SignedInClient(t testing.TB, now time.Time, answer func(http.ResponseWriter, Call)) (*edge.Deps, *[]Call) {
 	t.Helper()
 	calls := &[]Call{}
+	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasPrefix(r.URL.Path, "/auth/v1/") {
@@ -47,12 +66,14 @@ func SignedInClient(t testing.TB, now time.Time, answer func(http.ResponseWriter
 			return
 		}
 		b, _ := io.ReadAll(r.Body)
-		c := Call{r.Method, strings.TrimPrefix(r.URL.Path, "/rest/v1/"), r.URL.Query(), string(b)}
+		c := Call{r.Method, strings.TrimPrefix(r.URL.Path, "/rest/v1/"), r.URL.Query(), r.Header, string(b)}
 		if c.Is(http.MethodGet, "platform_user") && c.Query.Has("account_id") { // RequireUser's own read
 			_, _ = io.WriteString(w, `[{"id":"`+UserID+`","role":"client","agent_id":null,"client_id":"`+ClientID+`","account":{"locked_at":null}}]`)
 			return
 		}
+		mu.Lock()
 		*calls = append(*calls, c)
+		mu.Unlock()
 		if answer == nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return

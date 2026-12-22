@@ -159,11 +159,17 @@ Prospective and existing clients can search for trips by destination, dates, tra
 > **What absorbs a visitor who will not sign up:** ~~the "Message Gyasi" email that already
 > ships (`web/lib/public/inquiry.ts`)~~ superseded 2026-10-21, see below.
 
-> **DECIDED 2026-12-22: a client may send at most 5 quote requests an hour and 20 a day.** Each
-> one makes a trip and alerts the advisor, so there has to be a ceiling. The server counts the
-> client's own trips still in `inquiry` that were made in the last hour and the last 24 hours.
-> Past either number it makes nothing and answers 429 with a kind sentence that points to a
-> message instead. It is a soft limit: two requests sent at the same instant may both get in.
+> **DECIDED 2026-12-22: a client may send at most 5 quote requests an hour and 20 a day.**
+
+*How the limit is built (2026-12-22; an implementation note, not part of the ruling).* Each request
+makes a trip and alerts the advisor. The server counts what the client sent in the last hour and
+the last 24 hours, from the audit row every request leaves, so a request still counts after the
+advisor has moved or cancelled the trip, and a trip the advisor makes by hand never counts. Past
+either number nothing is made, and the answer is a 429 with a kind sentence that points to a
+message instead. A repeat of a request that already went in is told so, whatever the count. One
+client's requests are handled one at a time within one running copy of the server. While two copies
+run side by side, as during a deploy, a few more could get in. Closing that takes one SQL function
+that counts and inserts together, which is a follow-up.
 
 > **DECIDED 2026-10-21: a message without an account is a LEAD, and leads are tracked (P2).**
 > Gyasi's rule, in his words: *"anyone that request a quote is a client, anyone that just
