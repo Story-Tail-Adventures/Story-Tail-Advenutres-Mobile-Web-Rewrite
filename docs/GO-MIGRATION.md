@@ -590,7 +590,8 @@ not delete what is already deployed, so step 4 is needed.
 
 ## 6. Hosting on Render
 
-- `render.yaml`: `runtime: go`, `rootDir: webgo`, `buildCommand: go build -o app ./cmd/server`,
+- `render.yaml`: `runtime: go`, `rootDir: webgo`,
+  `buildCommand: go build -trimpath -ldflags "-s -w" -o app ./cmd/server`,
   `startCommand: ./app`, `healthCheckPath: /healthz`, `region: virginia`, `plan: starter`,
   `autoDeploy: false`.
 - `deploy.yml` keeps deploying by `commitId` and keeps its guards, and its dry run builds Go.

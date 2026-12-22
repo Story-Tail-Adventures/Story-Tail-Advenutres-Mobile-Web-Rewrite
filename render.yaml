@@ -46,7 +46,11 @@ services:
 
     # One static binary, named `app` so the start command does not repeat the module path.
     # No npm install, no root lockfile, no workspace flag: none of that exists any more.
-    buildCommand: go build -o app ./cmd/server
+    #
+    # -s -w leaves out the symbol and debug tables and -trimpath the build machine's paths, which
+    # takes about a quarter off the binary. Panics still print a stack trace with file and line.
+    # The dry run in .github/workflows/deploy.yml runs this same command; change both together.
+    buildCommand: go build -trimpath -ldflags "-s -w" -o app ./cmd/server
     startCommand: ./app
 
     # cmd/server listens on $PORT, which Render sets (8080 when nothing does).
@@ -81,8 +85,25 @@ services:
       # mode.
       #
       # `sync: false` means "ask me in the dashboard, do not keep the value in git". Every
-      # name here is either a secret or differs per environment, so none of them carries a
-      # value in this file.
+      # name marked that way is either a secret or differs per environment. The two below are
+      # neither, so they carry their values here.
+      #
+      # A value in this file reaches the service only when the owner syncs the Blueprint or sets
+      # it in the dashboard. Merging a change here does not do it. The build command is the same.
+
+      # ── Go's memory settings. Read by the Go runtime itself, not by config.go. ──
+
+      # A soft ceiling for the 512 MB starter plan: near it the collector works harder instead
+      # of letting the instance be killed for memory. The gap below 512 is for what the limit
+      # does not count. If the plan changes, set this to about 80% of the new plan's memory.
+      - key: GOMEMLIMIT
+        value: 400MiB
+      # Let the heap grow to five times what is live, not two, before collecting. The heap is
+      # about 14 MB after 30,000 mixed requests, so there is room, and the heaviest public pages
+      # took 20 to 29% less time per request (one core on a laptop, December 2026, not measured
+      # on Render). Keep it only together with the limit above.
+      - key: GOGC
+        value: "400"
 
       # ── Required in production. The server refuses to start without these five. ──
 

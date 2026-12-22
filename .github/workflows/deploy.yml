@@ -4,8 +4,7 @@
 # server-side by Supabase's GitHub integration when `production` moves, over its own
 # OAuth connection. That split is why there is no `supabase link`, no `supabase db push` and
 # no SUPABASE_* credential below: a database password that never enters GitHub cannot leak
-# from GitHub. ci.yml's header says "Secrets enter only with the deploy workflow" — there is
-# exactly one here, and it is Render's.
+# from GitHub. The one secret this workflow reads is Render's key, and ci.yml reads none.
 #
 # The service it deploys is the Go binary in `web/`: the web pages AND the API at
 # /functions/v1/{name}, which the Edge Functions used to serve. So this half got bigger when
@@ -109,9 +108,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    # Changes nothing yet. GitHub makes an environment with no rules the first time this runs;
-    # deploys start waiting for a click only when the owner adds required reviewers to
+    # This holds nothing back yet. GitHub makes an environment with no rules the first time this
+    # runs, and deploys start waiting for a click only when the owner adds required reviewers to
     # `production` under Settings -> Environments. RENDER_API_KEY can move into it then.
+    #
+    # It does show up: once the environment exists, every run of this job records a deployment
+    # against it, dry runs included. So the environment's history is a list of runs, not of
+    # releases; the releases are the record of what shipped.
     #
     # If deployment branches are limited there too, allow `dev` as well as `production`: a
     # workflow_run job runs on the DEFAULT branch's ref (see the checkout step), so allowing
@@ -272,7 +275,7 @@ jobs:
         working-directory: web
         run: |
           set -euo pipefail
-          go build -o app ./cmd/server
+          go build -trimpath -ldflags "-s -w" -o app ./cmd/server
 
       # Deploy the commit CI tested, by sha. Without `commitId` Render takes the branch tip,
       # which is not necessarily what the workflow_run that triggered this was about.
