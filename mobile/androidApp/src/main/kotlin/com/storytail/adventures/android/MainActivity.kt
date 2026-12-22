@@ -40,11 +40,13 @@ class MainActivity : ComponentActivity() {
 
     /**
      * A tapped notification names its thread (§3.10.7) or its trip request (§3.12.3); App()
-     * opens it once signed in.
+     * opens it once signed in. This activity is exported, so the extras are checked first.
      */
     private fun openTargetFrom(intent: Intent?) {
-        val target = intent?.getStringExtra(AgentNotifier.EXTRA_THREAD)?.let(AgentPushTarget::Thread)
-            ?: intent?.getStringExtra(AgentNotifier.EXTRA_TRIP)?.let(AgentPushTarget::Trip)
+        val target = AgentPushTarget.from(
+            conversationId = intent?.getStringExtra(AgentNotifier.EXTRA_THREAD),
+            tripId = intent?.getStringExtra(AgentNotifier.EXTRA_TRIP),
+        )
         if (target != null) PushPrefs.openTarget.value = target
     }
 }

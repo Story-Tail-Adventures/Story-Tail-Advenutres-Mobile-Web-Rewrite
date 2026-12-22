@@ -37,22 +37,25 @@ sealed interface AgentPushData {
             if (data["v"] != "1") return null
             return when (data["kind"]) {
                 "message" -> {
-                    val id = data["conversationId"]?.takeIf { UUID.matches(it) } ?: return null
+                    val id = data["conversationId"]?.takeIf(::isPushId) ?: return null
                     val seen = data["seenUpTo"]?.takeIf { it.isNotBlank() } ?: return null
                     Message(id, seen, data["count"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1)
                 }
-                "quote_request" -> data["tripId"]?.takeIf { UUID.matches(it) }?.let(::QuoteRequest)
-                "lead_message" -> data["leadId"]?.takeIf { UUID.matches(it) }?.let(::LeadMessage)
+                "quote_request" -> data["tripId"]?.takeIf(::isPushId)?.let(::QuoteRequest)
+                "lead_message" -> data["leadId"]?.takeIf(::isPushId)?.let(::LeadMessage)
                 "summary" -> Summary(data["count"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1)
                 "dismiss" -> data["tag"]?.takeIf { it.isNotBlank() && it.length <= 64 }
                     ?.let { Dismiss(it, data["readUpTo"]?.takeIf(String::isNotBlank)) }
                 else -> null
             }
         }
-
-        private val UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     }
 }
+
+private val UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+/** The shape of every id a push or a tapped notification carries: 36 characters, nothing else. */
+internal fun isPushId(value: String): Boolean = value.length == 36 && UUID.matches(value)
 
 /** The summary's tag, the same one the web uses. A message's tag is its conversation id. */
 const val AGENT_PUSH_SUMMARY_TAG = "summary"
