@@ -109,6 +109,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    # Changes nothing yet. GitHub makes an environment with no rules the first time this runs;
+    # deploys start waiting for a click only when the owner adds required reviewers to
+    # `production` under Settings -> Environments. RENDER_API_KEY can move into it then.
+    #
+    # If deployment branches are limited there too, allow `dev` as well as `production`: a
+    # workflow_run job runs on the DEFAULT branch's ref (see the checkout step), so allowing
+    # `production` alone would refuse every automatic deploy.
+    environment: production
+
     # Three conditions, not one.
     #   conclusion  — workflow_run fires on completion, INCLUDING failure and cancellation.
     #   event       — ci.yml also runs on `pull_request`, so a PR opened from a branch that
@@ -168,9 +177,12 @@ jobs:
       # run from anywhere is harmless and stays allowed.
       - name: Refuse a manual deploy of a non-production ref
         if: github.event_name == 'workflow_dispatch' && !inputs.dry_run
+        # Through env, here and below: a value pasted into the script is read as shell.
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "${{ github.ref_name }}" != "production" ]; then
-            echo "::error::Dispatch a real deploy from 'production'; got '${{ github.ref_name }}'."
+          if [ "$REF_NAME" != "production" ]; then
+            echo "::error::Dispatch a real deploy from 'production'; got '$REF_NAME'."
             exit 1
           fi
 
@@ -302,23 +314,23 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          DEPLOY_ID: ${{ steps.deploy.outputs.id }}
         run: |
           set -uo pipefail
-          deploy_id="${{ steps.deploy.outputs.id }}"
           # 20s x 75 = 25 minutes, inside the job's 30. Render suggests 10-30s to stay within
           # the API rate limit.
           for _ in $(seq 1 75); do
             status="$(curl -sS -H "Authorization: Bearer $RENDER_API_KEY" \
-                        "https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys/$deploy_id" \
+                        "https://api.render.com/v1/services/$RENDER_SERVICE_ID/deploys/$DEPLOY_ID" \
                       | jq -r '.status // "unknown"')"
             echo "  status: $status"
             case "$status" in
               live)
-                echo "Deploy $deploy_id is live."
+                echo "Deploy $DEPLOY_ID is live."
                 exit 0
                 ;;
               build_failed|update_failed|pre_deploy_failed|canceled|deactivated)
-                echo "::error::Deploy $deploy_id ended as '$status'. The previous version is"
+                echo "::error::Deploy $DEPLOY_ID ended as '$status'. The previous version is"
                 echo "::error::still serving. Logs: https://dashboard.render.com/web/$RENDER_SERVICE_ID"
                 echo "::error::'update_failed' usually means the server refused to start. Its log"
                 echo "::error::names every missing or malformed variable (web/internal/config)."
@@ -327,7 +339,7 @@ jobs:
             esac
             sleep 20
           done
-          echo "::error::Deploy $deploy_id did not reach 'live' within 25 minutes."
+          echo "::error::Deploy $DEPLOY_ID did not reach 'live' within 25 minutes."
           exit 1
 
       # The step above proves the deploy finished; this proves the running app can use its
@@ -382,6 +394,7 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
+          DEPLOY_ID: ${{ steps.deploy.outputs.id }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -413,7 +426,7 @@ jobs:
           {
             echo "**${version}** — pre-release. Not release-grade; do not treat this as GA."
             echo
-            echo "Frontend: $SITE_ORIGIN (Render deploy ${{ steps.deploy.outputs.id }})"
+            echo "Frontend: $SITE_ORIGIN (Render deploy $DEPLOY_ID)"
             echo
             echo "### Migrations in this release"
             echo "Applied to production by Supabase's GitHub integration, not by this workflow."
@@ -437,7 +450,7 @@ jobs:
             {
               cat "$RUNNER_TEMP/old.md"
               echo
-              echo "Re-deployed by run ${GITHUB_RUN_ID}: Render deploy ${{ steps.deploy.outputs.id }}"
+              echo "Re-deployed by run ${GITHUB_RUN_ID}: Render deploy $DEPLOY_ID"
             } > "$RUNNER_TEMP/merged.md"
             gh release edit "$tag" --notes-file "$RUNNER_TEMP/merged.md"
           else

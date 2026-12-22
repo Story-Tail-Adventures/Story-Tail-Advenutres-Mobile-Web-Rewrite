@@ -1,9 +1,9 @@
 # Story-Tail Adventures — CI
 #
 # Everything here runs against a throwaway local stack, so the PR workflow needs ZERO
-# secrets. That is deliberate; keep it that way. Secrets enter only with the deploy
-# workflow, and STRIPE_SECRET_KEY never enters GitHub at all — it lives in Supabase's
-# secret store (see supabase/README.md).
+# secrets. That is deliberate; keep it that way. The only secret in GitHub is the deploy
+# workflow's Render key. The app's own secrets live in Render's environment (render.yaml
+# lists the names) and never enter GitHub.
 name: CI
 
 on:
@@ -17,6 +17,11 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# Read-only, said here rather than left to the repo's default token setting. These jobs run
+# pull request code. No job needs more: nothing here writes to the repo, a PR or a release.
+permissions:
+  contents: read
 
 env:
   NODE_VERSION: "22"
@@ -231,8 +236,8 @@ jobs:
   # Commented out rather than deleted, on 2026-09-09, because iOS is not being built for
   # the foreseeable future — the target is kept alive in the source tree so the option
   # exists, not because anyone is shipping it. Uncomment the block below to restore the
-  # gate exactly as it ran; nothing else has to change, and no required status check
-  # depends on it (this plan has no branch protection).
+  # gate exactly as it ran; nothing else has to change. Branch protection on `dev` and
+  # `production` requires seven status checks and this job is not one of them.
   #
   # WHY: macOS runners bill at 10x on private repos, which made this one job most of the
   # Actions spend and exhausted the free minutes. The job's own comment predicted this and
