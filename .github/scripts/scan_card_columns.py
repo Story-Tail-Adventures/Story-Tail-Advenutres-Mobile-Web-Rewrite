@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """
-Fail CI if SQL names a cardholder-data column. CLAUDE.md rule 1.
+Fail CI if SQL names a cardholder-data column or creates a card table. CLAUDE.md rule 1.
+
+Reads every .sql file under supabase/ (migrations, seed, tests) and reports:
+  - any name card_names.py calls card data, the last four, brand, token and holder included;
+  - CREATE TABLE for a table that is a card store by its own name (CARD_STORES).
 
 The naive version of this, `grep -i 'cvv' supabase/migrations/`, fires on the initial
 migration's own documentation:
@@ -17,6 +21,11 @@ What is NOT blanked, because a column can hide in each:
 
 Comments and strings are read in one pass, left to right. Doing one and then the other lets an
 apostrophe in a comment, or two dashes in a string, hide the code after it.
+
+What it cannot see: plain columns such as `number` or `last4` in a table with an ordinary name; a
+table renamed into a card store; a name put together from pieces or written with Unicode escapes;
+a key inside a JSON literal or a JSON path; the names in a string of SQL, unless that string adds
+or renames a column or creates or alters a table; and SQL that lives outside .sql files.
 
 Run: python3 .github/scripts/scan_card_columns.py [--self-test]
 """
@@ -37,6 +46,20 @@ ALLOWED = {
     ("lead_message_no_card_digits", "supabase/"),
     # A test's local variable, built at run time to prove those constraints refuse it.
     ("v_pan", "supabase/tests/rls_leads.sql"),
+    # History. The card table and the two agent_trip_overview columns that read it came in with
+    # these migrations and were dropped by 20261021120000_supplier_pay_links.sql. An applied
+    # migration is never edited, so each name is allowed in the file that has it and no other.
+    ("payment_card", "supabase/migrations/20260514120000_initial.sql"),
+    ("card_last4", "supabase/migrations/20260926120000_agent_trip_detail_read_surface.sql"),
+    ("card_brand", "supabase/migrations/20260926120000_agent_trip_detail_read_surface.sql"),
+    ("card_last4", "supabase/migrations/20261001100000_trip_refund_status.sql"),
+    ("card_brand", "supabase/migrations/20261001100000_trip_refund_status.sql"),
+}
+
+# Tables that hold cards whatever their columns are called.
+CARD_STORES = {
+    "card", "cards", "payment_card", "payment_cards", "stored_card", "stored_cards",
+    "card_vault", "card_vaults", "payment_method", "payment_methods",
 }
 
 
@@ -59,6 +82,13 @@ DDL = re.compile(
 )
 BARE_NAME = re.compile(r"[A-Za-z_][\w-]*")
 NAME = re.compile(r'"(?:[^"]|"")*"|[A-Za-z_]\w*')
+CREATE_TABLE = re.compile(
+    r"""\bcreate\s+(?:(?:global|local|temp|temporary|unlogged|foreign)\s+)*table\s+
+        (?:if\s+not\s+exists\s+)?
+        (?:(?:"[^"]+"|\w+)\s*\.\s*)?      # the schema
+        (?P<table>"[^"]+"|\w+)""",
+    re.IGNORECASE | re.VERBOSE,
+)
 
 
 def blank(text: str) -> str:
@@ -91,13 +121,19 @@ def strip_non_code(sql: str) -> str:
 
 
 def scan(sql: str) -> list[tuple[int, str]]:
-    """(line number, name) for every card-data name in the SQL."""
+    """(line number, name) for every card-data name and card table in the SQL."""
     code = strip_non_code(sql)
-    return [
-        (code.count("\n", 0, m.start()) + 1, m.group().strip('"'))
+    found = {
+        (m.start(), m.group().strip('"'))
         for m in NAME.finditer(code)
         if card_names.is_card_name(m.group().strip('"'))
-    ]
+    }
+    found |= {
+        (m.start("table"), m["table"].strip('"'))
+        for m in CREATE_TABLE.finditer(code)
+        if m["table"].strip('"').lower() in CARD_STORES
+    }
+    return [(code.count("\n", 0, offset) + 1, name) for offset, name in sorted(found)]
 
 
 SELF_TEST_CAUGHT = [
@@ -114,6 +150,14 @@ SELF_TEST_CAUGHT = [
     (r"SELECT E'it\'s'; ALTER TABLE t ADD COLUMN cvv text; SELECT 'x';", "after an escaped quote"),
     ("DO $$ BEGIN EXECUTE 'ALTER TABLE t ADD COLUMN security_code text'; END $$;", "inside EXECUTE"),
     ("SELECT jsonb_build_object('card_expiry', x);", "a jsonb key"),
+    ("ALTER TABLE t ADD COLUMN card_last4 char(4);", "the last four"),
+    ("ALTER TABLE t ADD COLUMN card_token text;", "a token"),
+    ("ALTER TABLE t ADD COLUMN cardholder_name text;", "the holder's name"),
+    ("CREATE TABLE payment_card (id uuid, number text);", "a card table with plain columns"),
+    ('create table if not exists public."cards" (id uuid);', "a card table, quoted, with a schema"),
+    ("CREATE UNLOGGED TABLE Stored_Card (id uuid);", "an unlogged card table"),
+    ("CREATE /* x */ TABLE card_vault AS SELECT 1;", "a card table made from a query"),
+    ("DO $$ BEGIN EXECUTE 'CREATE TABLE payment_method (id uuid)'; END $$;", "a card table in EXECUTE"),
 ]
 SELF_TEST_IGNORED = [
     ("COMMENT ON TABLE t IS 'NEVER store PAN, CVV or a card number';", "the rule, in a comment string"),
@@ -122,6 +166,8 @@ SELF_TEST_IGNORED = [
     ("DO $$ BEGIN -- no cvv here\n RAISE EXCEPTION 'no card number, please'; END $$;", "prose in a block"),
     ("SELECT cardinality(a), passport_expiry, client_advisor_card FROM t;", "names that only look close"),
     ("ALTER TABLE t ADD CONSTRAINT t_ok CHECK (NOT text_is_masked(note));", "ordinary DDL"),
+    ("DROP TABLE payment_card; SELECT card, payment_method_kind FROM t;", "dropping one, and UI words"),
+    ("CREATE TABLE payment_milestone (id uuid); CREATE TABLE welcome_card (id uuid);", "other tables"),
 ]
 
 
@@ -166,7 +212,7 @@ def main() -> int:
         if not allowed(name, path.as_posix())
     ]
     if findings:
-        print("::error::Cardholder-data name in SQL (CLAUDE.md rule 1).")
+        print("::error::Cardholder-data name or card table in SQL (CLAUDE.md rule 1).")
         for f in findings:
             print(f"  {f}")
         print("\nThis app never accepts, stores, logs or shows a card number, expiry or security")
