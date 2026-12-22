@@ -2299,7 +2299,7 @@ so a bot learns nothing, and write nothing.
 | `conversation_id` | `uuid` | No | Public | FK → Conversation |
 | `sender_user_id` | `uuid` | No | Public | FK → User |
 | `sender_role` | `user_role` enum | No | Public | Denormalized for fast filtering |
-| `body` | `text` | No | PII | Plain or markdown. Refused if it holds a card number; an emailed reply is masked before it is stored (§18.1a) |
+| `body` | `text` | No | PII | Plain or markdown. Refused if it holds a card number; an emailed reply has it masked before it is stored (§18.1a, with what that does not catch) |
 | `is_internal_note` | `boolean` | No | Internal | If true, only agent sees |
 | `is_auto_reply` | `boolean` | No | Public | §3.12.2 (PR 2). True for an out-of-office automatic reply (§12.12). Sent as the advisor (`sender_role = 'agent'`), shown tagged "Automatic reply" on both sides, granted to the client. Never counts as the advisor having answered: the reply-owed clock (`agent_threads_for_current_agent`) skips it |
 | `read_by_other_at` | `timestamptz` | Yes | Internal | Read receipts |
@@ -3562,7 +3562,8 @@ masker that copies a client's words out of a thread find a card number the same 
 > never asks for one and payment happens on the supplier's own page. This covers a traveler's
 > message, the advisor's message and internal note, and the words of an automatic reply (they
 > become a message, §12.12). It is a 400 whose `detail` is the sentence the person reads. The
-> page and the phone keep the draft.
+> API sends back that sentence and nothing else; what happens to the words still in the box is
+> up to the page or the phone.
 >
 > **An emailed reply is the one exception.** Nobody is at a form to ask again, so `email-inbox`
 > masks the number to its last four and stores the masked words (§12.10).
@@ -3570,13 +3571,35 @@ masker that copies a client's words out of a thread find a card number the same 
 > The maskers stay. They still cover a message stored before this rule, and any writer added
 > later that forgets the guard.
 
+**Messages are refused by a stricter rule (2026-12-22).** The rule above errs toward hiding more,
+which is right for a masker. It is too loose for refusing a whole message: by chance it fits one
+13 digit ticket number in ten, and more dates and phone numbers than that. So a message, an internal
+note and an automatic reply are refused only when a span the rule above could find also:
+
+- starts like a real card brand and is as long as that brand's numbers: Visa `4` (16 or 19),
+  Mastercard `51` to `55` and `2221` to `2720` (16), Amex `34` and `37` (15), Discover `6011`,
+  `644` to `649` and `65` (16 to 19), Diners `300` to `305`, `36`, `38` and `39` (14 to 19), JCB
+  `3528` to `3589` (16 to 19), UnionPay `62` (16 to 19); and
+- is written the way a card is: in one piece, or in groups of 4-4-4-4 (with a last group of 1 to
+  3 for a longer number), 4-6-5 or 4-6-4.
+
+Every span is tried, not only the longest, so an expiry date typed after the number does not hide
+it. Everything the strict rule refuses, the loose rule would have masked. The strict rule lives in
+Go only (`carddigits.LooksLikePaymentCard`); it has no SQL or Kotlin twin yet. Leads, pay links and
+every masker stay on the loose rule.
+
+**What neither rule sees.** A number with its groups split by a line break, a tab, a slash or an
+invisible character, or typed in full-width digits, is neither refused nor masked. That includes an
+emailed reply where the mail program wrapped the line in the middle of the number: it is stored as
+it came. Closing this means changing the separators in SQL, Go and Kotlin together, and is open.
+
 | Where | Refuses or masks | Code |
 |---|---|---|
 | `payment_milestone` pay link, confirmation, note | Refuses | SQL `public.text_has_card_digits`; Edge `hasCardNumber` (`_shared/cardDigits.ts`, via `payLink.ts`); web `looksLikeCardNumber` (`lib/trips/payLink.ts`) |
 | `lead_message.body`, `lead.phone`, `lead.close_note` (§11, 2026-10-21) | Refuses | SQL CHECKs on `public.text_has_card_digits`; Edge `hasCardNumber` in `_shared/lead.ts`. A message box open to anyone is where a card number is most likely to be pasted, and nothing has been stored yet, so refusing keeps it out entirely |
-| `message.body` from a traveler (`trip-message`) and from the advisor, internal notes included (`agent-message`) (§12.2, 2026-12-22) | Refuses | Go `carddigits.HasCardNumber`, via `tripmessage` and `message.ReadMessageBody` |
-| `agent_time_off.auto_reply_text` (§12.12, 2026-12-22) | Refuses | Go `carddigits.HasCardNumber`, via `agentsettings.ReadAutoReply` |
-| `message.body` from an emailed reply (§12.10) | Masks, before it is stored | Go `carddigits.MaskCardNumbers` in `emailinbox` |
+| `message.body` from a traveler (`trip-message`) and from the advisor, internal notes included (`agent-message`) (§12.2, 2026-12-22) | Refuses, by the strict rule | Go `carddigits.LooksLikePaymentCard`, via `tripmessage` and `message.ReadMessageBody` |
+| `agent_time_off.auto_reply_text` (§12.12, 2026-12-22) | Refuses, by the strict rule | Go `carddigits.LooksLikePaymentCard`, via `agentsettings.ReadAutoReply` |
+| `message.body` from an emailed reply (§12.10) | Masks, before it is stored, when the number is on one line | Go `carddigits.MaskCardNumbers` in `emailinbox` |
 | Web push and FCM message body (§12.7) | Masks | `maskCardNumbers` in `_shared/cardDigits.ts`, re-exported by `push.ts` |
 | Email outbox body and subject (§12.8) | Masks | the same `maskCardNumbers` (`email.ts`) |
 | Phone notification text | Masks | `maskCardNumbers` in mobile `domain/agent/AgentNotifications.kt` |

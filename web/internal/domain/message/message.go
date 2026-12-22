@@ -26,14 +26,15 @@ const MaxMessageBody = 8000
 const MaxArchive = 100
 
 // A message that holds a card number is refused and never stored (Data-Model §18.1a, ruled
-// 2026-12-22). The two sentences say what to do instead, without blame: a long booking number
-// can look like a card by chance, so they say "looks like".
+// 2026-12-22). The rule is the strict one, carddigits.LooksLikePaymentCard. The two sentences say
+// what was seen and what to do, without blame: a booking number can look like a card by chance,
+// so they say "looks like" and offer a way to send that too.
 const (
 	// CardNumberRefusal is what a traveler reads.
-	CardNumberRefusal = "This looks like it has a card number in it. To keep your card safe, please take the number out and send it again. Gyasi will never ask for one in a message, and you always pay on the supplier's own page."
+	CardNumberRefusal = "There's a long number in your message that looks like a card number. Please take it out and send your message again. Card details never go in a message: you always pay on the supplier's own page. If it's a booking number, the last few digits are plenty."
 	// CardNumberRefusalAdvisor is what the advisor reads, for a message, an internal note or an
 	// automatic reply.
-	CardNumberRefusalAdvisor = "This looks like it has a card number in it, and card numbers can't be saved here. Please take the number out and try again. Travelers pay on the supplier's own page."
+	CardNumberRefusalAdvisor = "There's a long number here that looks like a card number. Please take it out and try again. Card details never go in a message: travelers pay on the supplier's own page. If it's a booking number, the last few digits are plenty."
 )
 
 // ReadMessageBody is readMessageBody: a message body, trimmed, something in it, under the
@@ -49,7 +50,7 @@ func ReadMessageBody(value js.Value) (string, error) {
 	if js.Len(body) > MaxMessageBody {
 		return "", problem.BadRequest("Keep it under " + thousands(MaxMessageBody) + " characters.")
 	}
-	if carddigits.HasCardNumber(body) {
+	if carddigits.LooksLikePaymentCard(body) {
 		return "", problem.BadRequest(CardNumberRefusalAdvisor)
 	}
 	return body, nil

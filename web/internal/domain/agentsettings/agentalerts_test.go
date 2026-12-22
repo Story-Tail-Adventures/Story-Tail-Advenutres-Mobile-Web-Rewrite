@@ -2,11 +2,10 @@ package agentsettings
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits/cardtest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
@@ -66,17 +65,19 @@ func TestReadAutoReplyWordsRequiredWhenOnOnlyReturnDate(t *testing.T) {
 
 // The words become a message in every thread that writes in, so they follow the message rule.
 func TestReadAutoReplyRefusesCardNumber(t *testing.T) {
-	card := ""
-	for d := 0; d <= 9 && card == ""; d++ { // built at run time: the repo's guard refuses one in source
-		if n := "4" + strings.Repeat("1", 14) + strconv.Itoa(d); carddigits.LuhnValid(n) {
-			card = n
+	for _, on := range []bool{true, false} { // off as well: the words are kept for later
+		for _, f := range cardtest.Forms() {
+			_, err := ReadAutoReply(js.BoolValue(on), str("Back {{return_date}}. "+f.Text))
+			p, ok := problem.As(err)
+			if !ok || p.Status != 400 || p.Detail != message.CardNumberRefusalAdvisor {
+				t.Errorf("%s, on %v: %v", f.Name, on, err)
+			}
 		}
 	}
-	for _, on := range []bool{true, false} { // off as well: the words are kept for later
-		_, err := ReadAutoReply(js.BoolValue(on), str("Back {{return_date}}. Use "+card))
-		p, ok := problem.As(err)
-		if !ok || p.Status != 400 || p.Detail != message.CardNumberRefusalAdvisor {
-			t.Errorf("on %v: %v", on, err)
-		}
+	// Two dates that pass Luhn by chance are what an automatic reply is made of.
+	n := cardtest.Number("1", 16)
+	dates := n[:4] + "-" + n[4:6] + "-" + n[6:8] + " - " + n[8:12] + "-" + n[12:14] + "-" + n[14:]
+	if _, err := ReadAutoReply(js.BoolValue(true), str("Away "+dates)); err != nil {
+		t.Errorf("two dates were refused: %v", err)
 	}
 }

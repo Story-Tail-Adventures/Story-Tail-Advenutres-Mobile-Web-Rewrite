@@ -667,7 +667,7 @@ func ReadAutoReply(enabled, text js.Value) (AutoReply, error) {
 	if js.Len(t) > MaxAutoReply {
 		return AutoReply{}, problem.BadRequest("An automatic reply can be up to " + strconv.Itoa(MaxAutoReply) + " characters.")
 	}
-	if carddigits.HasCardNumber(t) {
+	if carddigits.LooksLikePaymentCard(t) {
 		return AutoReply{}, problem.BadRequest(message.CardNumberRefusalAdvisor)
 	}
 	for _, m := range mergeField.FindAllStringSubmatch(t, -1) {

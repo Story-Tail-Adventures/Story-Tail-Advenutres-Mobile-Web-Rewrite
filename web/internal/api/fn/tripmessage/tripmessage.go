@@ -207,7 +207,7 @@ func parse(p js.Value, now time.Time) (request, error) {
 	if js.Len(req.Body) > maxBody {
 		return req, problem.BadRequest("Keep it under " + strconv.Itoa(maxBody) + " characters.")
 	}
-	if carddigits.HasCardNumber(req.Body) {
+	if carddigits.LooksLikePaymentCard(req.Body) {
 		return req, problem.BadRequest(message.CardNumberRefusal)
 	}
 

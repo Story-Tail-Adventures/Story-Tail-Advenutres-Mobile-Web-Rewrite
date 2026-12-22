@@ -3,14 +3,13 @@ package tripmessage
 import (
 	"net/http/httptest"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits/cardtest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
@@ -25,38 +24,28 @@ const (
 	docC = "0195a2c0-0000-7000-8000-00000000000c"
 )
 
-// cardNumber is a Luhn-valid number built at run time: the repo's guard refuses one in source.
-func cardNumber(t *testing.T) string {
-	t.Helper()
-	for d := 0; d <= 9; d++ {
-		if n := "4" + strings.Repeat("1", 14) + strconv.Itoa(d); carddigits.LuhnValid(n) {
-			return n
+func TestTripMessageRefusesCardNumber(t *testing.T) {
+	d, reached := apitest.SignedInClient(t, now, nil)
+	for _, f := range cardtest.Forms() {
+		_, err := apitest.Post(Func, d, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+f.Text+`"}`)
+		if p, ok := problem.As(err); !ok || p.Status != 400 || p.Detail != message.CardNumberRefusal {
+			t.Errorf("%s: got %v", f.Name, err)
 		}
 	}
-	t.Fatal("no check digit")
-	return ""
-}
-
-func TestTripMessageRefusesCardNumber(t *testing.T) {
-	card := cardNumber(t)
-	d, reached := apitest.SignedInClient(t, now, nil)
-	for _, text := range []string{
-		"My card is " + card,
-		card[:4] + " " + card[4:8] + " " + card[8:12] + " " + card[12:],
-		"ref" + card[:4] + "-" + card[4:8] + "-" + card[8:12] + "-" + card[12:] + ", thanks!",
-	} {
-		_, err := apitest.Post(Func, d, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+text+`"}`)
-		wantDetail(t, err, 400, message.CardNumberRefusal)
-	}
 	if len(*reached) != 0 {
-		t.Errorf("a refused message reached the database: %v", *reached)
+		t.Errorf("a refused message reached the database: %d calls", len(*reached))
 	}
 
-	// A long reference that is not a card number still goes through the check.
-	last := (int(card[15]-'0') + 1) % 10
-	ref := card[:15] + strconv.Itoa(last)
-	if _, err := parse(body(t, `{"messageId":"`+uuid.NewAt(now)+`","body":"Booking `+ref+`"}`), now); err != nil {
-		t.Errorf("a booking reference was refused: %v", err)
+	// Numbers that pass Luhn by chance and are plainly not a card still go through.
+	pass := cardtest.Number("1", 14)
+	for name, text := range map[string]string{
+		"ticket":           "Ticket " + cardtest.Number("016", 13),
+		"two phones":       pass[:3] + "-" + pass[3:6] + "-" + pass[6:10] + " " + pass[10:],
+		"a date and times": pass[:2] + "-" + pass[2:4] + "-" + pass[4:8] + " " + pass[8:10] + "." + pass[10:12] + " - " + pass[12:],
+	} {
+		if _, err := parse(body(t, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+text+`"}`), now); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
 	}
 }
 
