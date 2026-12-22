@@ -4,6 +4,7 @@ import com.storytail.adventures.config.SupabaseConfig
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.OtpType
+import io.github.jan.supabase.auth.SignOutScope
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.mfa.AuthenticatorAssuranceLevel
 import io.github.jan.supabase.auth.mfa.FactorType
@@ -268,17 +269,22 @@ class SupabaseAuthRepository(private val client: SupabaseClient) : AuthRepositor
     }
 
     /**
-     * Tells the server, then clears this phone WHATEVER the server said.
+     * Clears this phone FIRST, then tells the server with the token held in memory.
      *
-     * supabase-kt clears the session only once its logout call has been answered, so with no
-     * network it would leave somebody signed in on a phone they believe is signed out. The
-     * server's half then lasts until it expires. Fails only if this phone could not be
-     * cleared. NonCancellable, so leaving the screen part way cannot skip the clear.
+     * supabase-kt's own signOut waits for the server before it clears, so an app closed during
+     * that wait, or a phone with no network, would stay signed in. The server's answer changes
+     * nothing here: if it never hears, its half lasts until it expires. Fails only if this phone
+     * could not be cleared.
+     *
+     * NonCancellable, and around both steps: clearing takes the signed-in screens away, and the
+     * caller's scope goes with them while the request is still on its way.
      */
-    override suspend fun signOut(): Result<Unit> {
-        if (runCatching { client.auth.signOut() }.isSuccess) return Result.success(Unit)
-        return runCatching { withContext(NonCancellable) { client.auth.clearSession() } }
+    override suspend fun signOut(): Result<Unit> = withContext(NonCancellable) {
+        val token = client.auth.currentAccessTokenOrNull()
+        val cleared = runCatching { client.auth.clearSession() }
             .recoverCatching { throw AuthErrorException(it.toAuthError()) }
+        if (token != null) runCatching { client.auth.admin.signOut(token, SignOutScope.LOCAL) }
+        cleared
     }
 
     /**
