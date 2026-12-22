@@ -14,8 +14,9 @@
 // EDIT IS A FULL REPLACE, unlike onboarding-profile: the form shows every field at once, so a
 // field arriving empty means the traveler cleared it. A partial body blanks what it omits.
 //
-// REMOVE ARCHIVES (Data-Model §20.1), and is the same 200 whether the row was theirs, was
-// already archived, or never existed: a different answer would confirm a guessed uuid.
+// REMOVE ARCHIVES (Data-Model §20.1). An id that is not on their list is a 404, the same
+// answer for somebody else's row and for no row, so a guessed uuid is never confirmed. One they
+// already removed is a 200 again. An audit row is written only when a row changed.
 //
 // AUDITED although rule 3 does not name the table: a companion's details belong to a THIRD
 // PARTY who has no account. Field names only, never values.
@@ -253,7 +254,7 @@ func saveCompanion(ctx context.Context, db *service.Client, clientID string, bod
 			// The same answer for somebody else's row and no row: telling them apart would
 			// confirm a guessed uuid is real.
 			if len(updated) == 0 {
-				return struct{}{}, problem.NotFound("That companion is not on your list.")
+				return struct{}{}, notOnList()
 			}
 			return struct{}{}, nil
 		}
@@ -280,19 +281,39 @@ func saveCompanion(ctx context.Context, db *service.Client, clientID string, bod
 	return id, nil
 }
 
-// removeCompanion archives; idempotent and the same 200 whatever the id named.
+// notOnList is the one answer for somebody else's companion and for no companion at all.
+func notOnList() error { return problem.NotFound("That companion is not on your list.") }
+
+// removeCompanion archives a companion on this client's list, and audits only what changed.
 func removeCompanion(ctx context.Context, db *service.Client, clientID, id string, c *caller.Context, now string) error {
-	_, err := audit.With(ctx, db, c, audit.Spec{
+	var row struct {
+		ArchivedAt *string `json:"archived_at"`
+	}
+	found, err := db.From("companion").Select("id, archived_at").Eq("id", id).Eq("client_id", clientID).MaybeSingle(ctx, &row)
+	if err != nil {
+		return fmt.Errorf("companion lookup failed: %w", err)
+	}
+	if !found {
+		return notOnList()
+	}
+	if row.ArchivedAt != nil {
+		return nil // a second click: already done, and already audited
+	}
+
+	var archived []struct {
+		ID string `json:"id"`
+	}
+	if err := db.From("companion").Eq("id", id).Eq("client_id", clientID).Is("archived_at", nil).
+		Select("id").Update(ctx, js.O("archived_at", now), &archived); err != nil {
+		return fmt.Errorf("companion archive failed: %w", err)
+	}
+	if len(archived) == 0 {
+		return nil // another tab removed it between the read and the write
+	}
+	return audit.Write(ctx, db, c, audit.Spec{
 		EventType:    "companion.archived",
 		TargetEntity: "companion",
 		TargetID:     id,
 		Metadata:     js.O("source", "onboarding-companions"),
-	}, func() (struct{}, error) {
-		if err := db.From("companion").Eq("id", id).Eq("client_id", clientID).Is("archived_at", nil).
-			Update(ctx, js.O("archived_at", now), nil); err != nil {
-			return struct{}{}, fmt.Errorf("companion archive failed: %w", err)
-		}
-		return struct{}{}, nil
 	})
-	return err
 }

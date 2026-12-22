@@ -1,10 +1,14 @@
 package onboardingcompanions
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 )
@@ -103,5 +107,51 @@ func TestParseCompanionRow(t *testing.T) {
 	}
 	if got := strings.Join(rowFields, ","); got != "date_of_birth,first_name,last_name,passport_country,passport_expiry,relationship,updated_at" {
 		t.Errorf("fields %s", got)
+	}
+}
+
+func TestRemoveCompanionNotOwnedIs404AndWritesNoAudit(t *testing.T) {
+	const id = "0195a2c0-1a00-7000-8000-000000000013"
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name, read, changed string
+		status              int
+		patches, audits     int
+	}{
+		{"not on their list, theirs or nobody's", `[]`, `[]`, 404, 0, 0},
+		{"theirs", `[{"id":"` + id + `","archived_at":null}]`, `[{"id":"` + id + `"}]`, 200, 1, 1},
+		{"theirs, already removed", `[{"id":"` + id + `","archived_at":"2026-11-05T00:00:00Z"}]`, `[]`, 200, 0, 0},
+		{"removed in another tab a moment ago", `[{"id":"` + id + `","archived_at":null}]`, `[]`, 200, 1, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			patches, audits := 0, 0
+			d, _ := apitest.SignedInClient(t, now, func(w http.ResponseWriter, call apitest.Call) {
+				if call.Table == "companion" && (call.Query.Get("id") != "eq."+id || call.Query.Get("client_id") != "eq."+apitest.ClientID) {
+					t.Errorf("%s companion without both ids: %v", call.Method, call.Query)
+				}
+				switch {
+				case call.Is("GET", "companion"):
+					_, _ = io.WriteString(w, c.read)
+				case call.Is("PATCH", "companion"):
+					patches++
+					_, _ = io.WriteString(w, c.changed)
+				case call.Is("POST", "audit_event"):
+					audits++
+					w.WriteHeader(http.StatusCreated)
+				default:
+					t.Errorf("unexpected %s %s", call.Method, call.Table)
+				}
+			})
+			_, err := apitest.Post(Func, d, `{"action":"remove","id":"`+id+`"}`)
+			if c.status == 200 && err != nil {
+				t.Errorf("got %v", err)
+			}
+			if c.status == 404 {
+				wantProblem(t, c.name, err, 404, "That companion is not on your list.")
+			}
+			if patches != c.patches || audits != c.audits {
+				t.Errorf("%d updates and %d audit rows, want %d and %d", patches, audits, c.patches, c.audits)
+			}
+		})
 	}
 }
