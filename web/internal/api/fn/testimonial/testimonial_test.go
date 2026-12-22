@@ -121,7 +121,7 @@ func TestRecentV7Problem(t *testing.T) {
 }
 
 // tableOf answers the reads: this client's record, and their own reflection when there is one.
-func tableOf(own string, write func(http.ResponseWriter, apitest.Call)) func(http.ResponseWriter, apitest.Call) {
+func tableOf(t *testing.T, own string, write func(http.ResponseWriter, apitest.Call)) func(http.ResponseWriter, apitest.Call) {
 	return func(w http.ResponseWriter, c apitest.Call) {
 		switch {
 		case c.Is("GET", "client"):
@@ -130,8 +130,10 @@ func tableOf(own string, write func(http.ResponseWriter, apitest.Call)) func(htt
 			_, _ = io.WriteString(w, own)
 		case c.Table == "testimonial":
 			write(w, c)
-		default:
+		case c.Is("POST", "audit_event"):
 			w.WriteHeader(http.StatusCreated)
+		default:
+			apitest.Unexpected(t, w, c)
 		}
 	}
 }
@@ -150,21 +152,21 @@ func writes(calls []apitest.Call, table string) (out []apitest.Call) {
 // audited, and the answer does not say why.
 func TestTestimonialCannotOverwriteAnotherClientsRow(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
-	d, calls := apitest.SignedInClient(t, now, tableOf(`[]`, func(w http.ResponseWriter, c apitest.Call) {
-		if c.Method == "POST" && !c.Query.Has("on_conflict") {
+	d, calls := apitest.SignedInClient(t, now, tableOf(t, `[]`, func(w http.ResponseWriter, c apitest.Call) {
+		if c.Method == "POST" && !c.Merges() {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = io.WriteString(w, `{"code":"23505","message":"duplicate key value violates unique constraint"}`)
 			return
 		}
-		w.WriteHeader(http.StatusCreated)
+		w.WriteHeader(http.StatusCreated) // an upsert lands on the row that is there
 	}))
 	_, err := apitest.Post(Func, d, `{"testimonialId":"`+uuid.NewAt(now)+`","body":"Rested."}`)
 	if p, ok := problem.As(err); !ok || p.Status != 400 || p.Detail != saveRefusal {
 		t.Errorf("got %v", err)
 	}
 	got := writes(*calls, "testimonial")
-	if len(got) != 1 || got[0].Method != "POST" || got[0].Query.Has("on_conflict") {
-		t.Errorf("wrote %v", got)
+	if len(got) != 1 || got[0].Method != "POST" || got[0].Merges() || got[0].Header.Get("Prefer") != "return=minimal" {
+		t.Errorf("want one plain insert, wrote %v", got)
 	}
 	if n := len(writes(*calls, "audit_event")); n != 0 {
 		t.Errorf("%d audit rows for a write that did not happen", n)
@@ -183,7 +185,7 @@ func TestTestimonialEditIsScopedToTheCallersDraft(t *testing.T) {
 		{"submitted in another tab first", `[]`, 403, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d, calls := apitest.SignedInClient(t, now, tableOf(`[{"id":"`+id+`","status":"draft","submitted_at":null}]`,
+			d, calls := apitest.SignedInClient(t, now, tableOf(t, `[{"id":"`+id+`","status":"draft","submitted_at":null}]`,
 				func(w http.ResponseWriter, _ apitest.Call) { _, _ = io.WriteString(w, c.rows) }))
 			_, err := apitest.Post(Func, d, `{"testimonialId":"`+id+`","body":"Rested."}`)
 			if p, ok := problem.As(err); (c.status == 200) != (err == nil) || (err != nil && (!ok || p.Status != c.status)) {
