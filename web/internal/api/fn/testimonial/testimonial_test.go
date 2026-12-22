@@ -1,12 +1,15 @@
 package testimonial
 
 import (
+	"io"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
@@ -114,5 +117,86 @@ func TestRecentV7Problem(t *testing.T) {
 		if got := recentV7Problem(in, now); got != want {
 			t.Errorf("%s: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// tableOf answers the reads: this client's record, and their own reflection when there is one.
+func tableOf(own string, write func(http.ResponseWriter, apitest.Call)) func(http.ResponseWriter, apitest.Call) {
+	return func(w http.ResponseWriter, c apitest.Call) {
+		switch {
+		case c.Is("GET", "client"):
+			_, _ = io.WriteString(w, `[{"id":"`+apitest.ClientID+`","agent_id":"a1"}]`)
+		case c.Is("GET", "testimonial"):
+			_, _ = io.WriteString(w, own)
+		case c.Table == "testimonial":
+			write(w, c)
+		default:
+			w.WriteHeader(http.StatusCreated)
+		}
+	}
+}
+
+func writes(calls []apitest.Call, table string) (out []apitest.Call) {
+	for _, c := range calls {
+		if c.Table == table && c.Method != "GET" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// The id names a row that is not this client's: the lookup does not see it, so the write has to
+// be a plain insert, which the primary key refuses. Nothing of theirs changes, nothing is
+// audited, and the answer does not say why.
+func TestTestimonialCannotOverwriteAnotherClientsRow(t *testing.T) {
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	d, calls := apitest.SignedInClient(t, now, tableOf(`[]`, func(w http.ResponseWriter, c apitest.Call) {
+		if c.Method == "POST" && !c.Query.Has("on_conflict") {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"code":"23505","message":"duplicate key value violates unique constraint"}`)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	_, err := apitest.Post(Func, d, `{"testimonialId":"`+uuid.NewAt(now)+`","body":"Rested."}`)
+	if p, ok := problem.As(err); !ok || p.Status != 400 || p.Detail != saveRefusal {
+		t.Errorf("got %v", err)
+	}
+	got := writes(*calls, "testimonial")
+	if len(got) != 1 || got[0].Method != "POST" || got[0].Query.Has("on_conflict") {
+		t.Errorf("wrote %v", got)
+	}
+	if n := len(writes(*calls, "audit_event")); n != 0 {
+		t.Errorf("%d audit rows for a write that did not happen", n)
+	}
+}
+
+// An edit is held to this client's own draft in the statement itself.
+func TestTestimonialEditIsScopedToTheCallersDraft(t *testing.T) {
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name, rows string
+		status     int
+		audits     int
+	}{
+		{"saved", `[{"id":"` + id + `"}]`, 200, 1},
+		{"submitted in another tab first", `[]`, 403, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, calls := apitest.SignedInClient(t, now, tableOf(`[{"id":"`+id+`","status":"draft","submitted_at":null}]`,
+				func(w http.ResponseWriter, _ apitest.Call) { _, _ = io.WriteString(w, c.rows) }))
+			_, err := apitest.Post(Func, d, `{"testimonialId":"`+id+`","body":"Rested."}`)
+			if p, ok := problem.As(err); (c.status == 200) != (err == nil) || (err != nil && (!ok || p.Status != c.status)) {
+				t.Errorf("got %v", err)
+			}
+			got := writes(*calls, "testimonial")
+			if len(got) != 1 || got[0].Method != "PATCH" || got[0].Query.Get("id") != "eq."+id ||
+				got[0].Query.Get("client_id") != "eq."+apitest.ClientID || got[0].Query.Get("status") != "eq.draft" {
+				t.Errorf("wrote %v", got)
+			}
+			if n := len(writes(*calls, "audit_event")); n != c.audits {
+				t.Errorf("%d audit rows, want %d", n, c.audits)
+			}
+		})
 	}
 }

@@ -37,6 +37,10 @@ import (
 const (
 	maxBody        = 4000
 	maxAttribution = 120
+
+	alreadySent = "This reflection is already with Gyasi. Message him to change it."
+	// saveRefusal does not say which clash it was: naming it would confirm somebody else's id.
+	saveRefusal = "We couldn't save your reflection just now. Copy your words, reload the page, and try again."
 )
 
 // request is the parsed body.
@@ -108,32 +112,38 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 
 	// Keyed by trip when there is one, by id otherwise; both scoped to this client, so
 	// somebody else's row is not found rather than found and refused (ids stay unprobeable).
-	lookup := d.DB.From("testimonial").Select("id, status, submitted_at").Eq("client_id", clientID)
-	if hasTrip {
-		lookup = lookup.Eq("trip_id", *req.TripID)
-	} else {
-		lookup = lookup.Eq("id", req.SuppliedID)
+	find := func() (testimonialRow, bool, error) {
+		lookup := d.DB.From("testimonial").Select("id, status, submitted_at").Eq("client_id", clientID)
+		if hasTrip {
+			lookup = lookup.Eq("trip_id", *req.TripID)
+		} else {
+			lookup = lookup.Eq("id", req.SuppliedID)
+		}
+		var row testimonialRow
+		found, err := lookup.MaybeSingle(ctx, &row)
+		if err != nil {
+			return row, false, fmt.Errorf("testimonial lookup failed: %w", err)
+		}
+		return row, found, nil
 	}
-	var existing testimonialRow
-	found, err := lookup.MaybeSingle(ctx, &existing)
+	existing, found, err := find()
 	if err != nil {
-		return nil, fmt.Errorf("testimonial lookup failed: %w", err)
+		return nil, err
 	}
 
 	// Immutable once it leaves draft; checked on STATUS, not submitted_at, because an advisor's
 	// approval is the case that matters most.
 	if found && existing.Status != "draft" {
-		return nil, problem.Forbidden("This reflection is already with Gyasi. Message him to change it.")
+		return nil, problem.Forbidden(alreadySent)
 	}
 
 	// The supplied id is only used for a row that does not exist yet, so only then is its
 	// recency asserted: refusing a stale id on an EDIT would lock a returning traveler out of
 	// their own draft.
-	testimonialID := req.SuppliedID
-	if found {
-		testimonialID = existing.ID
-	} else if msg := recentV7Problem(testimonialID, d.Now()); msg != "" {
-		return nil, problem.BadRequest("testimonialId must be a recent UUID v7: " + msg)
+	if !found {
+		if msg := recentV7Problem(req.SuppliedID, d.Now()); msg != "" {
+			return nil, problem.BadRequest("testimonialId must be a recent UUID v7: " + msg)
+		}
 	}
 
 	now := js.ISOString(d.Now())
@@ -148,9 +158,7 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 	if req.TripID != nil {
 		tripCol = *req.TripID
 	}
-	err = d.DB.From("testimonial").Upsert(ctx, js.O(
-		"id", testimonialID,
-		"client_id", clientID,
+	fields := js.O(
 		"trip_id", tripCol,
 		"agent_id", agentID,
 		"body", req.Body,
@@ -158,15 +166,46 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 		"rating", req.Rating,
 		"status", status,
 		"submitted_at", submittedAt,
-		// Never set here, at any input: the advisor's to set, listed so an upsert can never
-		// inherit them from a client payload.
+		// Never taken from the caller, at any input: the advisor's to set.
 		"approved_at", nil,
 		"approved_by_user_id", nil,
 		"published_at", nil,
 		"updated_at", now,
-	), service.UpsertOptions{OnConflict: "id"}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("testimonial write failed: %w", err)
+	)
+
+	// A NEW ROW IS AN INSERT AND AN EDIT IS A SCOPED UPDATE, never an upsert by id, so a
+	// write can only ever touch this client's own row.
+	testimonialID := req.SuppliedID
+	if !found {
+		err := d.DB.From("testimonial").Insert(ctx, js.O("id", testimonialID, "client_id", clientID).Spread(fields), nil)
+		var se *service.Error
+		switch {
+		case errors.As(err, &se) && se.Code == "23505":
+			// A double tap: the first one may have made this client's draft a moment ago, and
+			// then this is an edit of it. Anything else holding the id or the trip is refused.
+			if existing, found, err = find(); err != nil {
+				return nil, err
+			}
+			if !found {
+				return nil, problem.BadRequest(saveRefusal)
+			}
+		case err != nil:
+			return nil, fmt.Errorf("testimonial write failed: %w", err)
+		}
+	}
+	if found {
+		testimonialID = existing.ID
+		var updated []struct {
+			ID string `json:"id"`
+		}
+		// Draft in the predicate too, so words sent from another tab a moment ago stay frozen.
+		if err := d.DB.From("testimonial").Eq("id", testimonialID).Eq("client_id", clientID).Eq("status", "draft").
+			Select("id").Update(ctx, fields, &updated); err != nil {
+			return nil, fmt.Errorf("testimonial write failed: %w", err)
+		}
+		if len(updated) == 0 {
+			return nil, problem.Forbidden(alreadySent)
+		}
 	}
 
 	event := "testimonial.saved"
