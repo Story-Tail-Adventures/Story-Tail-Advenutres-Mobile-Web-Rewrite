@@ -203,6 +203,10 @@ select vault.create_secret('<local service-role key from `supabase status`>',
   'cruise_sync_service_role_key');
 ```
 
+**No other `http://` address works.** Every tick gets its secret from `cron_bearer_for()`, which
+raises unless the address starts with `https://` or is exactly `http://kong:8000/...`. The cron run
+then shows as failed and nothing is sent.
+
 **Verifying the chain without waiting for Monday, and without spending quota.** Fire the
 tick by hand exactly as `pg_cron` will. Disable every scope first and the run costs zero
 provider requests while still exercising the whole path — tick → `pg_net` → gateway →
