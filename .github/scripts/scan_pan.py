@@ -20,14 +20,22 @@ import sys
 # hashes. Neither is where a real PAN would hide.
 SKIP_DIRS = {"docs", "design", ".claude", ".github"}
 SKIP_SUFFIXES = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf", ".zip",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".jar",
     ".ttf", ".otf", ".woff", ".woff2", ".eps", ".ai", ".docx", ".tsbuildinfo",
 }
 SKIP_NAMES = {"package-lock.json", "pnpm-lock.yaml"}
 # Generated from the schema / contract — the content is not hand-authored.
 SKIP_PATHS = {"contracts/ts/types.ts"}  # web/types/supabase.ts went with web/ (Phase 6)
 
-CANDIDATE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+# A run of digits, and how far apart two runs may sit and still be one number. Three characters
+# covers a dot, a slash, a double space, `", "` in a JSON array, and a line break with an indent.
+DIGIT_RUN = re.compile(r"\d+")
+MAX_GAP = 3
+CARD_LAYOUTS = {
+    (4, 4, 4, 4), (4, 4, 4, 4, 3),  # most cards, and the 19-digit ones
+    (4, 6, 5), (4, 6, 4),           # Amex, Diners Club
+    (8, 8),                         # sixteen digits cut in half
+}
 
 # UUIDs are everywhere in this codebase and their hyphenated all-digit segments look like
 # a separator-formatted card number to a naive scan — and an all-zero run passes Luhn
@@ -36,10 +44,20 @@ UUID_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I
 )
 
+# The front of a version 7 UUID with its last group cut short, which SQL builds and LIKE
+# patterns use ('0195a2c0-1a00-7000-8000-00000003' || n). No card is printed 8-4-4-4-n.
+UUID_PREFIX_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1,11}(?![0-9a-f])", re.I
+)
+
+# Unicode escapes ("\u2022\u2022", "\U00002022"): their digits name a character, not a digit.
+# Four in a row look like four groups of four once a short gap is allowed between groups.
+ESCAPE_RE = re.compile(r"\\(?:U[0-9a-f]{8}|u[0-9a-f]{4})", re.I)
+
 # Unsplash photo ids ("photo-1500648767791-00dcc994a43e") carry a 13-digit timestamp
 # followed by a hyphen and a hex hash that may start with digits — a separator-formatted
 # 15-digit run that is Luhn-valid one time in ten. The public pages' placeholder photography
-# (web/lib/images.ts) is built from them, so they get the same treatment as UUIDs.
+# is built from them, so they get the same treatment as UUIDs.
 UNSPLASH_RE = re.compile(r"\bphoto-\d{10,13}-[0-9a-f]{12}\b", re.I)
 
 
@@ -81,26 +99,29 @@ def is_migration_timestamp(digits: str) -> bool:
     )
 
 
-def strip_uuids(text: str) -> str:
-    """Blank out UUIDs, Unsplash ids and migration stamps so they cannot form a candidate."""
-    text = UUID_RE.sub(lambda m: "#" * len(m.group()), text)
-    text = UNSPLASH_RE.sub(lambda m: "#" * len(m.group()), text)
+def strip_known(text: str) -> str:
+    """Blank out ids, escapes and migration stamps so they cannot form a candidate."""
+    for known in (UUID_RE, UUID_PREFIX_RE, ESCAPE_RE, UNSPLASH_RE):
+        text = known.sub(lambda m: "#" * len(m.group()), text)
     return MIGRATION_TS_RE.sub(
         lambda m: "#" * len(m.group()) if is_migration_timestamp(m.group()) else m.group(),
         text,
     )
 
 
-def plausible_grouping(candidate: str) -> bool:
+def plausible_grouping(groups: list[str], gaps: list[str]) -> bool:
     """
-    A formatted card number is written in groups of at least four digits (4-4-4-4,
-    Amex 4-6-5) or as one solid run. SVG path data ("M3 18s2 2 5 2 5-2 5-2 2 2 5 2")
-    and similar numeric sequences match the candidate regex as long strings of one- and
-    two-digit groups, and one in ten of those is Luhn-valid by chance. Rejecting any
-    separator-delimited group shorter than four digits removes that class without
-    touching any real PAN format.
+    A formatted card number is written in groups of at least four digits or as one solid run.
+    SVG path data ("M3 18s2 2 5 2 5-2 5-2 2 2 5 2") and similar sequences are long strings of
+    one- and two-digit groups, and one in ten of those is Luhn-valid by chance.
+
+    With a single space or hyphen between groups, any grouping of four or more counts. Any
+    other gap also turns up in ordinary data (coordinates, dates, lists of ids), so there the
+    groups must be laid out the way cards are printed.
     """
-    return all(len(group) >= 4 for group in re.split(r"[ -]", candidate))
+    if any(len(group) < 4 for group in groups):
+        return False
+    return all(gap in (" ", "-") for gap in gaps) or tuple(map(len, groups)) in CARD_LAYOUTS
 
 
 def plausible_pan(digits: str) -> bool:
@@ -108,8 +129,8 @@ def plausible_pan(digits: str) -> bool:
     Reject only a single repeated digit (0000000000000000, a placeholder).
 
     Deliberately NOT stricter. An earlier version required four distinct digits and
-    silently stopped catching 4242424242424242 and 4111111111111111 — the two most
-    common test PANs in existence, both of which use only two. Stripping UUIDs is what
+    silently stopped catching the two most common test Visa numbers in existence, both of
+    which use only two. Stripping UUIDs is what
     removes the false positives; this check exists only for all-zero placeholders.
     """
     return len(set(digits)) >= 2
@@ -134,20 +155,53 @@ def luhn_ok(digits: str) -> bool:
 # Every carve-out above widens the hole this guard is supposed to close, and a carve-out
 # with no test is a hole with a comment on it. `--self-test` asserts both directions: the
 # things that must still be caught, and the things that must not fire. CI runs it before
-# the scan, so a future exclusion cannot quietly stop the guard catching 4242…
+# the scan, so a future exclusion cannot quietly stop the guard catching a card.
+#
+# Every card-shaped value is built from pieces, so this file holds none.
+VISA = "42" * 8
+VISA_2 = "4" + "1" * 15
+MASTERCARD = "5" * 12 + "4" * 4
+AMEX = "37" + "82" + "822463" + "10005"
+DINERS = "3056" + "930902" + "5904"
+DINERS_38 = "38" + "52" + "000002" + "3237"
+STAMP = "2026" + "0902" + "020243"
+
+
+def grouped(digits: str, gap: str, *sizes: int) -> str:
+    """The digits in groups of the given sizes (fours by default), joined by `gap`."""
+    out, at = [], 0
+    for size in sizes or (4,) * (len(digits) // 4):
+        out.append(digits[at : at + size])
+        at += size
+    return gap.join(out)
+
+
 SELF_TEST_CAUGHT = [
-    ("4242424242424242", "the Stripe test Visa"),
-    ("4111111111111111", "the other ubiquitous test Visa"),
-    ("5555555555554444", "test Mastercard"),
-    ("4242 4242 4242 4242", "spaced groups of four"),
-    ("4242-4242-4242-4242", "hyphenated groups of four"),
-    ("30569309025904", "a real 14-digit Diners Club — the length the stamp carve-out uses"),
-    ("38520000023237", "Diners Club opening 38, likewise 14 digits"),
-    ("x4242424242424242x", "embedded in surrounding text"),
+    (VISA, "the common test Visa"),
+    (VISA_2, "the other common test Visa"),
+    (MASTERCARD, "test Mastercard"),
+    (grouped(VISA, " "), "spaced groups of four"),
+    (grouped(VISA, "-"), "hyphenated groups of four"),
+    (grouped(VISA, "."), "dots"),
+    (grouped(VISA, "_"), "underscores"),
+    (grouped(VISA, "/"), "slashes"),
+    (grouped(VISA, ", "), "commas"),
+    (grouped(VISA, "\t"), "tabs"),
+    (grouped(VISA, "  "), "double spaces"),
+    ("[" + grouped(VISA, ",") + "]", "a JSON array of numbers"),
+    ('["' + grouped(VISA, '","') + '"]', "a JSON array of strings"),
+    (grouped(VISA, "\n"), "one group to a line"),
+    (grouped(VISA, "\n  ", 8, 8), "cut in half over two lines"),
+    (grouped(VISA, '"+"', 8, 8), "two joined string pieces"),
+    (grouped(AMEX, ".", 4, 6, 5), "Amex layout with dots"),
+    ("2026 " + grouped(VISA, " "), "a year in front must not hide it"),
+    (DINERS, "a real 14-digit Diners Club, the length the stamp carve-out uses"),
+    (DINERS_38, "Diners Club opening 38, likewise 14 digits"),
+    ("x" + VISA + "x", "embedded in surrounding text"),
     # The carve-out must not extend to a longer run that merely opens with a stamp.
-    # The trailing digit is chosen so the whole 15 is Luhn-valid — the first attempt at
+    # The trailing digit is chosen so the whole 15 is Luhn-valid. The first attempt at
     # this case appended a 0, which is not, so it proved nothing and the self-test said so.
-    ("202609020202432", "15 digits opening with a valid stamp is NOT carved out"),
+    (STAMP + "2", "15 digits opening with a valid stamp is NOT carved out"),
 ]
 
 SELF_TEST_IGNORED = [
@@ -159,35 +213,58 @@ SELF_TEST_IGNORED = [
     ("photo-1500648767791-00dcc994a43e", "an Unsplash id"),
     ("0000000000000000", "an all-zero placeholder"),
     ("M3 18s2 2 5 2 5-2 5-2 2 2 5 2", "SVG path data"),
+    ("\\u2022" * 4, "four bullets written as escapes"),
+    ("\\U00002022" * 4, "the same bullets, long escapes"),
+    ("'0c80000a-0000-7000-8000-0000000003d%'", "the front of a UUID in a LIKE pattern"),
 ]
 
 
-def scan_line(line: str) -> bool:
-    """True if this line would be reported. The exact predicate main() applies."""
-    for match in CANDIDATE.finditer(strip_uuids(line)):
-        digits = re.sub(r"[ -]", "", match.group())
-        if (
-            13 <= len(digits) <= 19
-            and plausible_grouping(match.group())
-            and plausible_pan(digits)
-            and luhn_ok(digits)
-        ):
-            return True
-    return False
+def card_offsets(text: str) -> list[tuple[int, int]]:
+    """(offset, digit count) for everything in the text that reads as a card number."""
+    text = strip_known(text)
+    runs = [(m.start(), m.end()) for m in DIGIT_RUN.finditer(text)]
+    found = []
+    last_end = 0
+    for i, (start, _) in enumerate(runs):
+        if start < last_end:
+            continue  # already part of the number just reported
+        # Every start is tried, so a year or an id in front of a card number cannot hide it.
+        groups: list[str] = []
+        gaps: list[str] = []
+        for k in range(i, len(runs)):
+            if k > i:
+                gap = text[runs[k - 1][1] : runs[k][0]]
+                if len(gap) > MAX_GAP:
+                    break
+                gaps.append(gap)
+            groups.append(text[runs[k][0] : runs[k][1]])
+            digits = "".join(groups)
+            if len(digits) > 19:
+                break
+            if (
+                len(digits) >= 13
+                and plausible_grouping(groups, gaps)
+                and plausible_pan(digits)
+                and luhn_ok(digits)
+            ):
+                found.append((start, len(digits)))
+                last_end = runs[k][1]
+                break
+    return found
 
 
 def self_test() -> int:
     failures = []
     for text, why in SELF_TEST_CAUGHT:
-        if not scan_line(text):
-            failures.append(f"MISSED  {why}: {text!r} should be reported and was not")
+        if not card_offsets(text):
+            failures.append(f"MISSED  {why}: should be reported and was not")
     for text, why in SELF_TEST_IGNORED:
         # "20269902020243" is a deliberate near-miss: month 99 is not a datetime, so it is
         # NOT carved out — it only stays quiet because it is not Luhn-valid. Assert that
         # reasoning rather than the outcome, or the case silently stops testing anything.
         if text == "20269902020243":
             assert not is_migration_timestamp(text), "month 99 must not read as a stamp"
-        if scan_line(text):
+        if card_offsets(text):
             failures.append(f"FALSE+  {why}: {text!r} was reported and should not be")
 
     if failures:
@@ -214,6 +291,7 @@ def main() -> int:
         return self_test()
 
     findings = []
+    scanned = unread = 0
 
     for path in tracked_files():
         if path.parts and path.parts[0] in SKIP_DIRS:
@@ -224,31 +302,27 @@ def main() -> int:
             continue
         try:
             text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError, FileNotFoundError):
+        except (UnicodeDecodeError, OSError) as err:
+            # Said out loud: a file nobody could read is not a file that passed.
+            unread += 1
+            print(f"::warning::{path}: not scanned for card numbers ({type(err).__name__}).")
             continue
 
-        for lineno, line in enumerate(text.splitlines(), 1):
-            for match in CANDIDATE.finditer(strip_uuids(line)):
-                digits = re.sub(r"[ -]", "", match.group())
-                if (
-                    13 <= len(digits) <= 19
-                    and plausible_grouping(match.group())
-                    and plausible_pan(digits)
-                    and luhn_ok(digits)
-                ):
-                    findings.append(
-                        f"{path}:{lineno}: {len(digits)}-digit Luhn-valid number"
-                    )
+        scanned += 1
+        findings += [
+            f"{path}:{text.count(chr(10), 0, offset) + 1}: {length}-digit Luhn-valid number"
+            for offset, length in card_offsets(text)
+        ]
 
     if findings:
         print("::error::Possible cardholder PAN committed (CLAUDE.md rule 1).")
         for f in findings:
             print(f"  {f}")
-        print("\nCard numbers are never stored, logged, or committed. For fixtures use a")
-        print("Stripe token such as 'pm_card_visa' instead of a raw number.")
+        print("\nCard numbers are never stored, logged, or committed. A test that needs one")
+        print("builds it at run time from pieces, so no card-shaped value sits in the source.")
         return 1
 
-    print(f"Scanned {len(tracked_files())} tracked files. No card-number candidates found.")
+    print(f"Scanned {scanned} tracked files ({unread} unreadable). No card-number candidates found.")
     return 0
 
 

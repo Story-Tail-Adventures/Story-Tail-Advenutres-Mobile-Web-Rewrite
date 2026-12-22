@@ -89,28 +89,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # Strips SQL comments and string literals first. A plain grep fires on the initial
-      # migration's own "NEVER store PAN, CVV" comment — text that states the rule
+      # Before the scans, not after. Every scanner has names or shapes it lets through, and
+      # each one is a hole the guard must be proved not to have widened. The self-tests check
+      # both directions: what must be caught still is, and what is safe stays quiet.
+      - name: The scanners do what they claim
+        run: |
+          python3 .github/scripts/scan_card_columns.py --self-test
+          python3 .github/scripts/scan_card_fields.py --self-test
+          python3 .github/scripts/scan_pan.py --self-test
+          python3 .github/scripts/scan_secrets.py --self-test
+
+      # Blanks SQL comments and prose strings first. A plain grep fires on the initial
+      # migration's own "NEVER store PAN, CVV" comment, text that states the rule
       # rather than breaking it, and a guard that fails on that gets deleted.
-      - name: No card-data columns in migrations
+      - name: No card-data columns in SQL
         run: python3 .github/scripts/scan_card_columns.py
 
-      - name: No Stripe secret keys in the tree
-        run: |
-          if grep -rnE 'sk_(live|test)_[A-Za-z0-9]{8,}' \
-               --exclude-dir=node_modules --exclude-dir=.git . 2>/dev/null; then
-            echo "::error::Stripe secret key literal committed. Use \`supabase secrets set\`."
-            exit 1
-          fi
+      # The same rule for the code: Go struct fields and tags, Kotlin properties, and the
+      # API contract's property names.
+      - name: No card-data fields in Go, Kotlin or the contract
+        run: python3 .github/scripts/scan_card_fields.py
+
+      - name: No credentials in the tree
+        run: python3 .github/scripts/scan_secrets.py
 
       # The write hooks in .claude/hooks/ only protect Claude's writes. This is the
       # same check for a human's commit.
-      # Before the scan, not after: the scanner carves out UUIDs, Unsplash ids and
-      # migration timestamps, and each carve-out is a hole the guard must be proved not to
-      # have widened. The self-test asserts both directions — 4242… still caught, a
-      # Luhn-valid migration stamp still quiet.
-      - name: PAN scanner does what it claims
-        run: python3 .github/scripts/scan_pan.py --self-test
 
       - name: No Luhn-valid card numbers in source
         run: python3 .github/scripts/scan_pan.py
