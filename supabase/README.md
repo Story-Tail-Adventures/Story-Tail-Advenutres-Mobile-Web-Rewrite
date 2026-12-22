@@ -250,6 +250,9 @@ the statement ran), the 401 sat unread in `net._http_response` until pg_net prun
 synced looks like. Three layers, all reporting success. The watchdog raises instead, because
 a red cron job is the only alerting channel this system has.
 
+`cron.job_run_details` keeps 14 days. The daily job `cron-run-log-purge` (06:40 UTC) removes older
+rows, so look at a failed run within two weeks.
+
 To see it work, give the Vault a JWT-shaped key that is not this project's, run the tick,
 wait a few seconds and call the watchdog. The tick will dispatch happily; the watchdog will
 not.
