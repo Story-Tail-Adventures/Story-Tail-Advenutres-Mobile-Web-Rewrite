@@ -2,6 +2,9 @@ package quoterequest
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -9,6 +12,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/quote"
@@ -126,3 +130,79 @@ func TestJSONUnits(t *testing.T) {
 }
 
 func utf16Of(s string) []uint16 { return utf16.Encode([]rune(s)) }
+
+// At most 5 an hour and 20 a day for one client (BRD §6.5), counted from their own inquiry
+// trips. Over it nothing is written.
+func TestQuoteRequestIsRateLimited(t *testing.T) {
+	hourAgo, dayAgo := js.ISOString(now.Add(-time.Hour)), js.ISOString(now.Add(-24*time.Hour))
+	for _, c := range []struct {
+		name       string
+		hour, day  int
+		countFails bool
+		status     int // 0 is sent
+		detail     string
+	}{
+		{name: "the first", status: 0},
+		{name: "the fifth this hour", hour: 4, day: 4},
+		{name: "the sixth this hour", hour: 5, day: 5, status: 429, detail: hourlyRefusal},
+		{name: "the twentieth today", hour: 0, day: 19},
+		{name: "the twenty-first today", hour: 0, day: 20, status: 429, detail: dailyRefusal},
+		{name: "both", hour: 5, day: 20, status: 429, detail: dailyRefusal},
+		{name: "no count, no trip", countFails: true, status: 500},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, calls := apitest.SignedInClient(t, now, func(w http.ResponseWriter, call apitest.Call) {
+				switch {
+				case call.Is("GET", "client"):
+					_, _ = io.WriteString(w, `[{"id":"`+apitest.ClientID+`","agent_id":"a1","first_name":"Jo"}]`)
+				case call.Is("HEAD", "trip"):
+					if call.Query.Get("client_id") != "eq."+apitest.ClientID || call.Query.Get("status") != "eq.inquiry" {
+						t.Errorf("counted %v", call.Query)
+					}
+					n := 0
+					switch call.Query.Get("created_at") {
+					case "gte." + hourAgo:
+						n = c.hour
+					case "gte." + dayAgo:
+						n = c.day
+					default:
+						t.Errorf("counted since %q", call.Query.Get("created_at"))
+					}
+					if c.countFails {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("*/%d", n))
+				default:
+					w.WriteHeader(http.StatusCreated)
+				}
+			})
+			reply, err := apitest.Post(Func, d, `{"tripId":"`+uuid.NewAt(now)+`","kind":"hotel","name":"Bucuti"}`)
+			wrote := 0
+			for _, call := range *calls {
+				if call.Method == "POST" {
+					wrote++
+				}
+			}
+			if c.status == 0 {
+				if err != nil || reply.Status != http.StatusCreated || wrote == 0 {
+					t.Fatalf("got %v, %d writes", err, wrote)
+				}
+				return
+			}
+			if wrote != 0 {
+				t.Errorf("%d writes after a refusal", wrote)
+			}
+			p, ok := problem.As(err)
+			if c.status == 500 {
+				if err == nil || ok {
+					t.Errorf("got %v, want a plain error", err)
+				}
+				return
+			}
+			if !ok || p.Status != c.status || p.Detail != c.detail {
+				t.Errorf("got %v", err)
+			}
+		})
+	}
+}

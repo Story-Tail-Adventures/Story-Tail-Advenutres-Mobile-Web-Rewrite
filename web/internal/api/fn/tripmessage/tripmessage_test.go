@@ -1,9 +1,6 @@
 package tripmessage
 
 import (
-	"io"
-	"log/slog"
-	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
@@ -12,13 +9,11 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 )
 
@@ -42,49 +37,15 @@ func cardNumber(t *testing.T) string {
 	return ""
 }
 
-// signedInClient is a Deps whose sign-in answers as a client and whose database refuses
-// everything else, so a test can say what was never reached.
-func signedInClient(t *testing.T) (*edge.Deps, *[]string) {
-	t.Helper()
-	const user = "0195a2c0-0000-7000-8000-0000000000aa"
-	reached := &[]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/user"):
-			_, _ = io.WriteString(w, `{"id":"`+user+`"}`)
-		case strings.HasSuffix(r.URL.Path, "/platform_user"):
-			_, _ = io.WriteString(w, `[{"id":"`+user+`","role":"client","agent_id":null,"client_id":"`+user+`","account":{"locked_at":null}}]`)
-		default:
-			*reached = append(*reached, r.Method+" "+r.URL.Path)
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return &edge.Deps{
-		DB:   service.New(srv.URL, "k", nil),
-		Auth: supa.New(srv.URL, "anon", nil),
-		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:  func() time.Time { return now },
-	}, reached
-}
-
-func post(d *edge.Deps, in string) error {
-	r := httptest.NewRequest("POST", "/functions/v1/trip-message", strings.NewReader(in))
-	r.Header.Set("Authorization", "Bearer token")
-	_, err := Func(d, r)
-	return err
-}
-
 func TestTripMessageRefusesCardNumber(t *testing.T) {
 	card := cardNumber(t)
-	d, reached := signedInClient(t)
+	d, reached := apitest.SignedInClient(t, now, nil)
 	for _, text := range []string{
 		"My card is " + card,
 		card[:4] + " " + card[4:8] + " " + card[8:12] + " " + card[12:],
 		"ref" + card[:4] + "-" + card[4:8] + "-" + card[8:12] + "-" + card[12:] + ", thanks!",
 	} {
-		err := post(d, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+text+`"}`)
+		_, err := apitest.Post(Func, d, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+text+`"}`)
 		wantDetail(t, err, 400, message.CardNumberRefusal)
 	}
 	if len(*reached) != 0 {
@@ -100,9 +61,9 @@ func TestTripMessageRefusesCardNumber(t *testing.T) {
 }
 
 func TestAttachmentIdsMustBeUUIDs(t *testing.T) {
-	d, reached := signedInClient(t)
+	d, reached := apitest.SignedInClient(t, now, nil)
 	for _, bad := range []string{"", "a", docA + ",x", docA + `)`, "null"} {
-		err := post(d, `{"messageId":"`+uuid.NewAt(now)+`","body":"hi","attachmentDocumentIds":["`+docB+`","`+bad+`"]}`)
+		_, err := apitest.Post(Func, d, `{"messageId":"`+uuid.NewAt(now)+`","body":"hi","attachmentDocumentIds":["`+docB+`","`+bad+`"]}`)
 		wantDetail(t, err, 400, "attachmentDocumentIds must be document ids.")
 	}
 	if len(*reached) != 0 {

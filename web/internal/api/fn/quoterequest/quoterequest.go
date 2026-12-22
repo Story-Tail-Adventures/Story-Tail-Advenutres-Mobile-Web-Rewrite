@@ -16,12 +16,14 @@
 package quoterequest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
@@ -33,6 +35,16 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/quote"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/trip"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
+)
+
+// How many quote requests one client may send (BRD §6.5, ruled 2026-12-22). Every one makes a
+// trip and alerts the advisor.
+const (
+	maxPerHour = 5
+	maxPerDay  = 20
+
+	hourlyRefusal = "Gyasi has your last few requests and will look at each one. Give it an hour, then send the next. If it can't wait, send a message instead."
+	dailyRefusal  = "Gyasi has all of today's requests and will look at each one. Send the next one tomorrow, or send a message if it can't wait."
 )
 
 // Func is the function.
@@ -77,6 +89,10 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 	}
 	if !found {
 		return nil, problem.NotFound("No client record for this account.")
+	}
+
+	if err := checkLimit(ctx, d.DB, client.ID, d.Now()); err != nil {
+		return nil, err
 	}
 
 	tripID := input.TripID
@@ -141,6 +157,34 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 	}
 
 	return &edge.Reply{Status: http.StatusCreated, Body: js.O("tripId", tripID, "status", "inquiry")}, nil
+}
+
+// checkLimit answers 429 when this client has sent all the quote requests the limit allows,
+// counted from their trips still in inquiry (archived ones included). A count that fails stops
+// the request rather than letting it past the limit.
+//
+// A SOFT LIMIT: the count and the insert are two round trips, so a few requests sent at the
+// same instant can each see room and go one or two over. That is fine for what this guards,
+// which is a flood of trips and alerts, and a lock would cost more than it saves.
+func checkLimit(ctx context.Context, db *service.Client, clientID string, now time.Time) error {
+	for _, l := range []struct {
+		window  time.Duration
+		max     int64
+		refusal string
+	}{
+		{24 * time.Hour, maxPerDay, dailyRefusal}, // first: when both are full, tomorrow is the true answer
+		{time.Hour, maxPerHour, hourlyRefusal},
+	} {
+		n, err := db.From("trip").Select("id").Eq("client_id", clientID).Eq("status", "inquiry").
+			Gte("created_at", js.ISOString(now.Add(-l.window))).Count(ctx)
+		if err != nil {
+			return fmt.Errorf("quote request count failed: %w", err)
+		}
+		if n >= l.max {
+			return problem.New(http.StatusTooManyRequests, "Too Many Requests", l.refusal)
+		}
+	}
+	return nil
 }
 
 func dbCode(err error) string {

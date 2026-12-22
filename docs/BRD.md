@@ -159,6 +159,12 @@ Prospective and existing clients can search for trips by destination, dates, tra
 > **What absorbs a visitor who will not sign up:** ~~the "Message Gyasi" email that already
 > ships (`web/lib/public/inquiry.ts`)~~ superseded 2026-10-21, see below.
 
+> **DECIDED 2026-12-22: a client may send at most 5 quote requests an hour and 20 a day.** Each
+> one makes a trip and alerts the advisor, so there has to be a ceiling. The server counts the
+> client's own trips still in `inquiry` that were made in the last hour and the last 24 hours.
+> Past either number it makes nothing and answers 429 with a kind sentence that points to a
+> message instead. It is a soft limit: two requests sent at the same instant may both get in.
+
 > **DECIDED 2026-10-21: a message without an account is a LEAD, and leads are tracked (P2).**
 > Gyasi's rule, in his words: *"anyone that request a quote is a client, anyone that just
 > messages me is a lead."* The 2026-09-09 ruling above stands for quote requests. What it left
