@@ -100,7 +100,7 @@ broken, and the reviewers run these at the right granularity).
 ## Permissions
 
 `settings.json` allowlists the read-only and routine commands this project runs constantly,
-so they don't prompt. Three choices worth knowing:
+so they don't prompt. Choices worth knowing:
 
 - `supabase db reset` is in **ask**, not deny. It is the primary local dev loop, so denying
   it outright would be constant friction — but it wipes and reseeds the database, so it
@@ -111,6 +111,16 @@ so they don't prompt. Three choices worth knowing:
   merge to `production`; `.github/workflows/deploy.yml` deploys the frontend and cuts the
   release. A human or agent running any of these from a laptop is racing that, against a
   database whose migrations are forward-only.
+- `git push` is in **ask**. `git commit` is allowed, since a commit stays on the laptop.
+- The Supabase MCP server in `.mcp.json` is read-only and tied to one project. Its tools that
+  change the hosted project are **deny**. `execute_sql` is **ask**, because reading with a
+  prompt is useful.
+- `find` with `-delete` is **deny**. `find` with `-exec`, `-execdir` or `-ok` is **ask**.
+- The Read tool is **deny** on `.env` files, keys, keystores and service account files. Shell
+  commands that name an `.env` file or `local.properties` are **ask**, because the same words
+  turn up in harmless commands (the `.example` files, a search through `docs/`). `cat`,
+  `head`, `tail`, `less` and `diff` on `.pem` and `.key` files are **deny**.
+- Bash rules match the text of a command. They are speed bumps, not a wall.
 - Gradle entries are per-task, never `Bash(./gradlew:*)` — a blanket allow would cover
   `publish` and any task added later.
 
