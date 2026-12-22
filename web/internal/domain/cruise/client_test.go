@@ -458,3 +458,29 @@ func TestA429ThatSaysWhenToComeBackIsRetried(t *testing.T) {
 		t.Errorf("rows %d calls %d", len(page.Data), len(s.calls))
 	}
 }
+
+// An oversized reply is refused, recorded with its status and quota, and never asked for again:
+// the same request would bring the same reply and spend the budget twice.
+func TestClientRefusesOversizedReply(t *testing.T) {
+	big := js.StringValue(strings.Repeat("x", maxResponseBody-1)) // two quotes make it one byte over
+	h := harness(t, []stubResponse{{body: big, headers: quotaHeaders(42)}, {body: js.ObjectValue()}})
+	_, err := h.client.CruiseLines(context.Background())
+	e := asTrackError(t, err)
+	if e.Code != "response_too_large" || !e.Permanent || e.Quota.Remaining == nil || *e.Quota.Remaining != 42 {
+		t.Errorf("got %+v", e)
+	}
+	if h.stub.remaining() != 1 {
+		t.Error("the oversized reply was asked for again")
+	}
+	records := *h.records
+	if len(records) != 1 || records[0].StatusCode == nil || *records[0].StatusCode != 200 ||
+		records[0].ErrorCode == nil || *records[0].ErrorCode != "response_too_large" {
+		t.Errorf("records %+v", records)
+	}
+
+	// Exactly at the cap is read whole.
+	h = harness(t, []stubResponse{{body: js.StringValue(strings.Repeat("x", maxResponseBody-2))}})
+	if _, _, err := h.client.request(context.Background(), EndpointCruiseLines, "/x", nil); err != nil {
+		t.Errorf("a reply at the cap was refused: %v", err)
+	}
+}

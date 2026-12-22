@@ -58,6 +58,11 @@ const TrackCruisesHost = "cruise-pricing-api1.p.rapidapi.com"
 
 const baseURL = "https://" + TrackCruisesHost
 
+// maxResponseBody caps how much of one reply is read into memory. The largest real reply is
+// one page of sailings, 10 rows on the free tier and 100 on the next one up, so tens or hundreds
+// of kilobytes. 8 MiB leaves plenty of room.
+const maxResponseBody = 8 << 20
+
 // SyncEndpoint mirrors the cruise_sync_endpoint enum, so a ledger row is one lookup away.
 type SyncEndpoint string
 
@@ -441,9 +446,20 @@ func (c *Client) request(ctx context.Context, endpoint SyncEndpoint, path string
 			status := resp.StatusCode
 			statusCode = &status
 			quota = readQuota(resp.Header)
-			raw, err := io.ReadAll(resp.Body)
+			raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
 			if err != nil {
 				failure = networkError(err)
+				return
+			}
+			if len(raw) > maxResponseBody {
+				// Permanent: asking again would bring the same reply and spend the budget twice.
+				failure = &TrackCruisesError{
+					Status:    &status,
+					Code:      "response_too_large",
+					Detail:    "the reply was over " + strconv.Itoa(maxResponseBody>>20) + " MiB",
+					Permanent: true,
+					Quota:     quota,
+				}
 				return
 			}
 			text := decodeText(raw)
