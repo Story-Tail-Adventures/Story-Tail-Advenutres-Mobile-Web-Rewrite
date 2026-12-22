@@ -602,6 +602,11 @@ not delete what is already deployed, so step 4 is needed.
   `AUTH_GOOGLE_ENABLED`, `AUTH_APPLE_ENABLED`, `HOTEL_SEARCH_ENABLED`, `SERPAPI_API_KEY`, plus
   each function's secrets as its area is ported (5.7), `SUPABASE_SERVICE_ROLE_KEY` and
   `STA_CRON_SECRET`.
+  Added 2026-12-22: in production the server also refuses to start when the anon and service
+  keys are the same or a JWT key carries the other one's role, when `STA_CRON_SECRET` has fewer
+  than 8 different characters or still reads as a placeholder, and when `STA_ENV=development`
+  is set on Render. A key it cannot read (`sb_publishable_`, `sb_secret_`) passes as long as the
+  two differ.
 - **Client address**: port `web/lib/client-address.ts` exactly (prefer `cf-connecting-ip`, then
   the left-most `x-forwarded-for`). Run the forged-header test from `docs/RENDER-MIGRATION.md`
   §5.1 before any traffic. Once lead-message runs in Go, the address is read directly, and the

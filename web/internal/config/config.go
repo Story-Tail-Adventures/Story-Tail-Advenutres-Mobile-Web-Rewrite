@@ -11,6 +11,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,8 +73,9 @@ type Config struct {
 	// passes through to Supabase, as in Phase 1.
 	SupabaseServiceRoleKey string `json:"-"` // SUPABASE_SERVICE_ROLE_KEY
 	// CronSecret is the bearer pg_cron sends to the cron functions (ruling 13), checked in
-	// constant time. At least 32 characters in production: a short or placeholder value is
-	// how cruise-sync 401'd silently for weeks.
+	// constant time. At least 32 characters in production, 8 of them different and no
+	// placeholder words: a short or placeholder value is how cruise-sync 401'd silently for
+	// weeks.
 	CronSecret string `json:"-"` // STA_CRON_SECRET
 }
 
@@ -97,6 +100,11 @@ func Load(getenv func(string) string) (Config, error) {
 		c.Env = Production
 	}
 	prod := c.Env == Production
+	// Render sets RENDER on everything it runs. Development mode there would be a public
+	// site with the local-dev shortcuts open.
+	if !prod && strings.TrimSpace(getenv("RENDER")) != "" {
+		errs = append(errs, errors.New("STA_ENV must not be development on Render (the RENDER variable is set); leave it unset there"))
+	}
 
 	c.Port = strings.TrimSpace(getenv("PORT"))
 	if c.Port == "" {
@@ -200,10 +208,85 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		if len(c.CronSecret) < minCronSecret {
 			errs = append(errs, fmt.Errorf("STA_CRON_SECRET must be at least %d characters in production", minCronSecret))
+		} else if why := weakSecret(c.CronSecret); why != "" {
+			errs = append(errs, fmt.Errorf("STA_CRON_SECRET %s; make one with openssl rand -hex 32", why))
 		}
+		errs = append(errs, checkKeys(c.SupabaseAnonKey, c.SupabaseServiceRoleKey)...)
 	}
 
 	return c, errors.Join(errs...)
+}
+
+// checkKeys catches the two Supabase keys pasted into each other's place, or one pasted
+// twice. The anon key is the one the visitor's session runs on, so a service key there would
+// step around every row rule in the database.
+//
+// It refuses only what it can prove. A false refusal takes the site down, so a key it cannot
+// read (the newer sb_publishable_ and sb_secret_ kinds are not JWTs) is let through.
+func checkKeys(anon, service string) []error {
+	var errs []error
+	if anon != "" && anon == service {
+		errs = append(errs, errors.New("SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY hold the same key; each needs its own"))
+	}
+	for _, k := range []struct{ name, key, role string }{
+		{"SUPABASE_ANON_KEY", anon, "anon"},
+		{"SUPABASE_SERVICE_ROLE_KEY", service, "service_role"},
+	} {
+		if role := keyRole(k.key); role != "" && role != k.role {
+			errs = append(errs, fmt.Errorf("%s holds a key for another role; it needs the project's %s key", k.name, k.role))
+		}
+	}
+	return errs
+}
+
+// keyRole is the role claim of a legacy Supabase key (a JWT), or "" for any key that is not
+// one or does not say. The signature is not checked: this is a guard against a mix-up, and
+// Supabase itself decides what a key may do.
+func keyRole(key string) string {
+	if strings.HasPrefix(key, "sb_publishable_") || strings.HasPrefix(key, "sb_secret_") {
+		return ""
+	}
+	parts := strings.Split(key, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Role string `json:"role"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.Role
+}
+
+// minDistinct is how many different characters a real secret has at the very least. 64
+// random hex digits have 16, or close to it.
+const minDistinct = 8
+
+// placeholderWords are what a template or a person in a hurry leaves behind, with the "-",
+// "_" and spaces taken out. Each is too long to turn up by chance in a random secret.
+var placeholderWords = []string{"changeme", "placeholder", "replaceme", "replacethis", "yoursecret", "yourcronsecret", "secrethere"}
+
+// weakSecret says why a secret cannot be a real one, or "". It never repeats the value.
+func weakSecret(s string) string {
+	distinct := map[rune]bool{}
+	for _, r := range s {
+		distinct[r] = true
+	}
+	if len(distinct) < minDistinct {
+		return fmt.Sprintf("uses fewer than %d different characters", minDistinct)
+	}
+	flat := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(s))
+	for _, w := range placeholderWords {
+		if strings.Contains(flat, w) {
+			return "still looks like a placeholder"
+		}
+	}
+	return ""
 }
 
 // checkOrigin accepts a bare origin: scheme and host, no path, query or fragment. Production

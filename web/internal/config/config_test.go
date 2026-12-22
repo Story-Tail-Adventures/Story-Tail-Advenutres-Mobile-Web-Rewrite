@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -319,5 +320,81 @@ func TestDevelopmentAllowsLocalRequestTimeURLs(t *testing.T) {
 	}))
 	if err != nil {
 		t.Fatalf("development refused local URLs: %v", err)
+	}
+}
+
+// legacyKey is a Supabase key of the older kind: a JWT whose role claim says what it may do.
+// Built here, never copied from a project.
+func legacyKey(role string) string {
+	enc := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	return enc(`{"alg":"HS256","typ":"JWT"}`) + "." +
+		enc(`{"iss":"supabase","ref":"abcdefghij","role":"`+role+`","iat":1,"exp":2}`) + "." + enc("signature")
+}
+
+// A deploy with its keys in each other's place, or one key pasted twice, must not start.
+func TestProductionRefusesMixedUpSecrets(t *testing.T) {
+	const hexSecret = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	for name, c := range map[string]struct {
+		kv   []string
+		says string // the variable the error must name
+		hide string // the value it must not show
+	}{
+		"one key in both slots":         {[]string{"SUPABASE_ANON_KEY", "sb_secret_abc123", "SUPABASE_SERVICE_ROLE_KEY", "sb_secret_abc123"}, "SUPABASE_ANON_KEY", "sb_secret_abc123"},
+		"one legacy key in both slots":  {[]string{"SUPABASE_ANON_KEY", legacyKey("anon"), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("anon")}, "SUPABASE_SERVICE_ROLE_KEY", legacyKey("anon")},
+		"service key in the anon slot":  {[]string{"SUPABASE_ANON_KEY", legacyKey("service_role")}, "SUPABASE_ANON_KEY", legacyKey("service_role")},
+		"anon key in the service slot":  {[]string{"SUPABASE_SERVICE_ROLE_KEY", legacyKey("anon")}, "SUPABASE_SERVICE_ROLE_KEY", legacyKey("anon")},
+		"a user's token as service key": {[]string{"SUPABASE_SERVICE_ROLE_KEY", legacyKey("authenticated")}, "SUPABASE_SERVICE_ROLE_KEY", legacyKey("authenticated")},
+		"cron secret of one letter":     {[]string{"STA_CRON_SECRET", strings.Repeat("a", 64)}, "STA_CRON_SECRET", "aaaaaaaa"},
+		"cron secret of seven letters":  {[]string{"STA_CRON_SECRET", strings.Repeat("abcdefg", 8)}, "STA_CRON_SECRET", "abcdefg"},
+		"cron secret changeme":          {[]string{"STA_CRON_SECRET", "ChangeMe-ChangeMe-ChangeMe-ChangeMe"}, "STA_CRON_SECRET", "ChangeMe"},
+		"cron secret placeholder":       {[]string{"STA_CRON_SECRET", "placeholder-until-we-pick-a-real-one"}, "STA_CRON_SECRET", "until-we-pick"},
+		"cron secret replace me":        {[]string{"STA_CRON_SECRET", "REPLACE_ME_0123456789abcdef0123456789"}, "STA_CRON_SECRET", "REPLACE_ME"},
+		"cron secret your secret here":  {[]string{"STA_CRON_SECRET", "<your-cron-secret-32-characters-or-more>"}, "STA_CRON_SECRET", "your-cron"},
+		"development on Render":         {[]string{"STA_ENV", "development", "RENDER", "true"}, "STA_ENV", hexSecret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(env(with(with(goodProd, "STA_CRON_SECRET", hexSecret), c.kv...)))
+			if err == nil {
+				t.Fatal("loaded without error")
+			}
+			if !strings.Contains(err.Error(), c.says) {
+				t.Errorf("the error does not name %s: %v", c.says, err)
+			}
+			if strings.Contains(err.Error(), c.hide) {
+				t.Error("the error shows the value")
+			}
+		})
+	}
+}
+
+// The other half, and the more costly one to get wrong: a refusal here takes the site down.
+func TestProductionAcceptsRealSecrets(t *testing.T) {
+	for name, kv := range map[string][]string{
+		"legacy keys":              {"SUPABASE_ANON_KEY", legacyKey("anon"), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
+		"new keys":                 {"SUPABASE_ANON_KEY", "sb_publishable_" + strings.Repeat("xY7", 10), "SUPABASE_SERVICE_ROLE_KEY", "sb_secret_" + strings.Repeat("aB3", 10)},
+		"one of each kind":         {"SUPABASE_ANON_KEY", "sb_publishable_abc", "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
+		"keys that are not JWTs":   {"SUPABASE_ANON_KEY", "a.b.c", "SUPABASE_SERVICE_ROLE_KEY", "one.two.three"},
+		"a JWT with no role":       {"SUPABASE_ANON_KEY", legacyKey(""), "SUPABASE_SERVICE_ROLE_KEY", legacyKey("service_role")},
+		"hex cron secret (rand)":   {"STA_CRON_SECRET", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+		"base64 cron secret":       {"STA_CRON_SECRET", "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg="},
+		"exactly eight characters": {"STA_CRON_SECRET", strings.Repeat("01234567", 4)},
+		"on Render":                {"RENDER", "true"},
+		"on Render, named":         {"RENDER", "true", "STA_ENV", "production"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(env(with(goodProd, kv...))); err != nil {
+				t.Errorf("refused: %v", err)
+			}
+		})
+	}
+}
+
+// The checks are production's. A laptop may run on whatever the local stack hands out.
+func TestDevelopmentSkipsTheSecretChecks(t *testing.T) {
+	if _, err := Load(env(map[string]string{
+		"STA_ENV": "development", "SUPABASE_URL": "http://127.0.0.1:54321",
+		"SUPABASE_ANON_KEY": "same", "SUPABASE_SERVICE_ROLE_KEY": "same", "STA_CRON_SECRET": "changeme",
+	})); err != nil {
+		t.Errorf("development refused local values: %v", err)
 	}
 }
