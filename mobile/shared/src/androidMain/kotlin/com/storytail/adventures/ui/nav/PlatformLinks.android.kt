@@ -7,6 +7,8 @@ import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import com.storytail.adventures.config.SupabaseConfig
+import com.storytail.adventures.domain.trip.mayOpenInBrowser
 
 @Composable
 actual fun rememberPlatformLinks(): PlatformLinks {
@@ -31,6 +33,7 @@ private class AndroidPlatformLinks(private val context: Context) : PlatformLinks
     }
 
     override fun openUrl(url: String) {
+        if (!mayOpenInBrowser(url, SupabaseConfig.URL)) return
         // `Uri.parse`, NOT Uri.encode: the signed URL is already encoded and re-encoding it
         // would break the signature in its query string. See the interface note.
         start(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

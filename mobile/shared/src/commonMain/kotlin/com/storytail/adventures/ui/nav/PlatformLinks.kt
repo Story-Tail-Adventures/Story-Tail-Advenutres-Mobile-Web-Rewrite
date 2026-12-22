@@ -41,6 +41,9 @@ interface PlatformLinks {
      * The system browser rather than an in-app view: the URL is good for five minutes, and
      * an embedded web view would need its own PDF and image handling to show what the
      * platform already shows properly.
+     *
+     * Both platforms check `mayOpenInBrowser` first and do nothing for anything it refuses:
+     * https, plus the app's own Supabase origin for the local stack.
      */
     fun openUrl(url: String)
 }
