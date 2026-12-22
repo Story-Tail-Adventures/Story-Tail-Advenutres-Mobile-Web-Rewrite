@@ -185,7 +185,7 @@ The final section is **Open Questions** — areas where the model is intentional
 | `auth_provider_id` | `text` | Yes | Internal | OAuth subject ID where applicable |
 | `mfa_required` | `boolean` | No | Internal | `true` for all Agent accounts. Enforced by role, not by reading this column: agent Edge Functions (`requireAgentId`) and `current_agent_id()` require an `aal2` session (Tech-Recommendations §7) |
 | `mfa_enrolled_at` | `timestamptz` | Yes | Internal | Null until MFA setup completes |
-| `locked_at` | `timestamptz` | Yes | Internal | Non-null when account is locked. Written only by the `account-admin` Edge Function (Screen 3.9.5), together with a GoTrue ban; `requireUser` refuses a locked account |
+| `locked_at` | `timestamptz` | Yes | Internal | Non-null when account is locked. Written only by the `account-admin` Edge Function (Screen 3.9.5), together with a GoTrue ban; `requireUser` refuses a locked account. Row security refuses it too: `current_platform_user()` returns nothing while this is set, so a token issued before the lock reads no client data. Only the account's own `account` and `platform_user` rows stay readable |
 | `locked_reason` | `text` | Yes | Internal | Free text from agent or system. Required on lock; never granted to the client |
 | `last_login_at` | `timestamptz` | Yes | Internal | Set by the `auth.sessions` INSERT trigger (§5.5) |
 | `created_at` | `timestamptz` | No | Public | — |
