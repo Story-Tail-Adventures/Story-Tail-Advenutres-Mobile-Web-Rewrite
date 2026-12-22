@@ -8,10 +8,10 @@
 # is unchanged and is not described by this file, and nothing under `mobile/` is deployed at
 # all. The Next.js app and the Edge Functions this file used to describe are gone (Phase 6).
 #
-# Nothing has been deployed from this file. Production has been dark since 2026-10-26 and
-# ruling 16 keeps it that way until Gyasi creates the service; GO-MIGRATION §6 has that
-# checklist (service, env vars, RENDER_SERVICE_ID, RENDER_API_KEY, Cloudflare, the Supabase
-# auth redirect allowlist, the forged-header test).
+# Production is live on Render. The service was created from the dashboard, not from this file,
+# so this describes it and does not drive it: changing a value here changes nothing until the
+# Blueprint is applied. Deploys come from .github/workflows/deploy.yml, after CI passes on
+# `production`. GO-MIGRATION §6 has the setup checklist.
 #
 # The directory was `web/` while the Next app still held `web/`; Phase 6 deleted that app
 # and renamed this one over it, so `rootDir` is `web`.
@@ -87,8 +87,9 @@ services:
       # ── Required in production. The server refuses to start without these five. ──
 
       # The canonical origin, https, no trailing path: canonical URLs, the sitemap, robots.txt
-      # and every auth redirect are built from it. deploy.yml compares it against SITE_ORIGIN
-      # before deploying, and reads it back out of /robots.txt afterwards.
+      # and every auth redirect are built from it. deploy.yml reads it back out of /robots.txt
+      # once the deploy is live and compares it with SITE_ORIGIN. Nothing checks it before that:
+      # the deploy key cannot read the service's variables.
       - key: SITE_URL
         sync: false
       - key: SUPABASE_URL
