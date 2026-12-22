@@ -43,8 +43,9 @@ on:
   # a rotated anon key, or a red CI job in a stack this deploy does not touch (an iOS klib
   # failure should not hold a web hotfix hostage).
   #
-  # dry_run proves everything except the deploy itself: the credential, the service, the
-  # production variables, and a real `go build` of this commit on the runner. Render builds
+  # dry_run proves everything except the deploy itself: the credential, the service, and a
+  # real `go build` of this commit on the runner. It does not check the service's variables
+  # (see "No step reads the service's variables" below). Render builds
   # on its own machines as part of a deploy, so there is no remote build to stop halfway —
   # building here is the closest equivalent, and it runs the same command from the same
   # directory render.yaml gives the service.
@@ -88,9 +89,8 @@ env:
   # OBSERVED, not derived: the address the service actually answers on, read off the dashboard
   # on 2026-11-26. The service was created from the dashboard and took the REPOSITORY's name,
   # not `storytail-web`, which is why this is not the host this file used to guess. A mismatch
-  # still cannot reach production: the required-variables step below compares this against
-  # SITE_URL on the service and fails BEFORE the deploy, and the smoke test reads the value
-  # back out of the running process afterwards.
+  # with SITE_URL on the service turns this run red: the smoke test reads the value back out
+  # of the running process. That happens after the deploy is live, not before.
   SITE_ORIGIN: "https://story-tail-advenutres-mobile-web-rewrite.onrender.com"
 
   # Identify the service by its id, which is visible in the dashboard URL
@@ -216,61 +216,29 @@ jobs:
             exit 1
           fi
 
-      # The trap this step exists for, in its Go form: `go build` compiles fine with no
-      # environment at all, so a green build says nothing about the variables. The binary
-      # then reads them at startup and REFUSES TO BOOT without them
-      # (web/internal/config/config.go fails closed, on purpose, so a deploy that forgot
-      # its variables never serves pages with auth skipped). Render would report that as a
-      # service that will not come up. Fail here instead, where the message names the
-      # variable.
+      # ── No step reads the service's variables, on purpose ─────────────────────────────
       #
-      # These are the five config.Load requires in production. The Go names, not the
-      # NEXT_PUBLIC_* ones: nothing reads those any more. Note that the last two carry the
-      # API half of the service — the Edge Functions run in this binary now — so a deploy
-      # missing them is not a web-only problem.
+      # There used to be one here, checking that five required names were set. Reading the
+      # names means calling /env-vars, which returns every VALUE too, so the key in GitHub
+      # would have to be able to read the Supabase service-role key. The header of this file
+      # keeps Supabase credentials out of GitHub so they cannot leak from GitHub; a key that
+      # can fetch one is the same hole with an extra step.
+      # RENDER_API_KEY is scoped to: services Read, deployment information Read, run
+      # deployments Run. Render answered 403 on 2026-12-22, and the step went, not the scope.
       #
-      # PUBLIC_CLAIMS_MODE is still deliberately absent, here and on the service. Its gate is
-      # ported (Catalog.AssertProductionReady in web/internal/content/proof.go) but nothing
-      # passes it an environment value yet, so setting it on the service does nothing today.
-      # The placeholder banner keeps the public pages honest meanwhile. Wire it the day the
-      # registry is clean, so the gate lives with the content decision.
-      - name: Required production variables are present
-        env:
-          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
-        run: |
-          set -uo pipefail
-          code="$(curl -sS -o "$RUNNER_TEMP/envvars.json" -w '%{http_code}' \
-                    -H "Authorization: Bearer $RENDER_API_KEY" \
-                    "https://api.render.com/v1/services/$RENDER_SERVICE_ID/env-vars?limit=100" \
-                    || echo 000)"
-          if [ "$code" != "200" ]; then
-            echo "::error::Could not read the service's environment variables (HTTP $code)."
-            echo "::error::Response: $(head -c 300 "$RUNNER_TEMP/envvars.json" 2>/dev/null)"
-            exit 1
-          fi
-          # Names only, never values. The list is [{ envVar: { key, value } }, …].
-          jq -r '.[].envVar.key' "$RUNNER_TEMP/envvars.json" | sort > "$RUNNER_TEMP/names.txt"
-          missing=()
-          for v in SITE_URL SUPABASE_URL SUPABASE_ANON_KEY \
-                   SUPABASE_SERVICE_ROLE_KEY STA_CRON_SECRET; do
-            grep -qx "$v" "$RUNNER_TEMP/names.txt" || missing+=("$v")
-          done
-          if [ ${#missing[@]} -ne 0 ]; then
-            echo "::error::Missing from the service's environment: ${missing[*]}."
-            echo "::error::Add them under the service -> Environment, then re-run."
-            echo "Names present on the service:"
-            sed 's/^/  /' "$RUNNER_TEMP/names.txt" || echo "  (none)"
-            exit 1
-          fi
-          # Read this one's VALUE back, not just its presence. A wrong SITE_URL is not a 500 —
-          # it is correct-looking pages whose canonical URLs, sitemap entries and email
-          # confirmation links all point somewhere the traveler cannot reach.
-          site="$(jq -r '.[].envVar | select(.key=="SITE_URL") | .value' \
-                    "$RUNNER_TEMP/envvars.json")"
-          if [ "$site" != "$SITE_ORIGIN" ]; then
-            echo "::error::SITE_URL on the service is '$site', expected '$SITE_ORIGIN'."
-            exit 1
-          fi
+      # What covers it now:
+      #   missing or malformed: web/internal/config/config.go refuses to boot in production
+      #     without SITE_URL, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY and
+      #     STA_CRON_SECRET, and names each one. The deploy fails, "Wait for it to go live"
+      #     goes red, and Render keeps the previous version serving.
+      #   SITE_URL valid but wrong: the smoke test reads it back out of robots.txt. That one
+      #     is caught after the deploy is live rather than before.
+      #
+      # PUBLIC_CLAIMS_MODE is still deliberately absent from the service. Its gate is ported
+      # (Catalog.AssertProductionReady in web/internal/content/proof.go) but nothing passes it
+      # an environment value yet, so setting it does nothing today. The placeholder banner
+      # keeps the public pages honest meanwhile. Wire it the day the registry is clean, so the
+      # gate lives with the content decision.
 
       # Only on a dry run. A real deploy does not build here: Render builds the commit itself,
       # and building twice would prove nothing about the machine that matters while doubling
@@ -285,8 +253,8 @@ jobs:
           cache-dependency-path: web/go.sum
 
       # The same command render.yaml gives the service, from the same directory its rootDir
-      # names. No environment is set: the build does not read any, and the step above already
-      # checked what the running service will need.
+      # names. No environment is set: the build does not read any, so
+      # a green dry run says nothing about the variables the running service needs.
       - name: Dry run — build this commit without deploying
         if: ${{ inputs.dry_run }}
         working-directory: web
@@ -351,7 +319,9 @@ jobs:
                 ;;
               build_failed|update_failed|pre_deploy_failed|canceled|deactivated)
                 echo "::error::Deploy $deploy_id ended as '$status'. The previous version is"
-                echo "::error::still serving. Build logs: https://dashboard.render.com/web/$RENDER_SERVICE_ID"
+                echo "::error::still serving. Logs: https://dashboard.render.com/web/$RENDER_SERVICE_ID"
+                echo "::error::'update_failed' usually means the server refused to start. Its log"
+                echo "::error::names every missing or malformed variable (web/internal/config)."
                 exit 1
                 ;;
             esac
@@ -381,9 +351,8 @@ jobs:
           fi
           # The sharper assertion: web/internal/handlers/public/seo.go writes robots.txt
           # from the SiteURL the process read at BOOT, so this reads back what is actually
-          # serving rather than what the dashboard holds. The step above only proved the
-          # dashboard value, and the two differ whenever SITE_URL was corrected without a
-          # restart.
+          # serving rather than what the dashboard holds. The two differ whenever SITE_URL was
+          # corrected without a restart. This is the only check of SITE_URL's value.
           curl -sS --retry 3 --retry-all-errors "$SITE_ORIGIN/robots.txt" \
             | grep -q "$SITE_ORIGIN/sitemap.xml" || {
               echo "::error::robots.txt does not carry $SITE_ORIGIN — the running process"
@@ -480,5 +449,5 @@ jobs:
         if: ${{ inputs.dry_run }}
         run: |
           echo "Dry run complete. Proved: the Render API key, the service id and its"
-          echo "Auto-Deploy setting, the five required production env vars, and a successful"
-          echo "Go build of this commit. Production was not modified."
+          echo "Auto-Deploy setting, and a successful Go build of this commit. NOT checked: the"
+          echo "service's variables. Production was not modified."
