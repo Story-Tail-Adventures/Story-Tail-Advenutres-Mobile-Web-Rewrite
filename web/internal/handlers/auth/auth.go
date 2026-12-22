@@ -83,13 +83,18 @@ type area struct {
 	off bool
 	// enrollments holds the MFA setup step between "Show my setup code" and the code.
 	enrollments *enrollStore
-	now         func() time.Time
+	// recovery marks a session a reset link opened, for the reset form.
+	recovery *recoveryProof
+	now      func() time.Time
 }
 
 // Mount registers this area's routes. It runs once at startup; templates are taken here, so a
 // missing page stops the boot.
 func Mount(rt *gate.Router, d handlers.Deps) error {
-	a := &area{Deps: d, off: d.Config.AuthChecksDisabledForLocalDev(), enrollments: newEnrollStore(time.Now), now: time.Now}
+	a := &area{
+		Deps: d, off: d.Config.AuthChecksDisabledForLocalDev(), now: time.Now,
+		enrollments: newEnrollStore(time.Now), recovery: newRecoveryProof(d.SecureCookies, time.Now),
+	}
 	mounts := []func(*gate.Router) error{
 		a.mountLogin, a.mountRegister, a.mountForgot, a.mountReset, a.mountVerify,
 		a.mountMFAChallenge, a.mountMFASetup, a.mountLink, a.mountConfirm,

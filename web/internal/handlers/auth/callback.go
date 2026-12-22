@@ -84,7 +84,7 @@ func (a *area) mountCallback(rt *gate.Router) error {
 
 		exchanged := false
 		if code := q.Get("code"); code != "" && !a.off {
-			verifier := a.Sessions.Verifier(w, r)
+			verifier, recovery := a.Sessions.Verifier(w, r)
 			if verifier == "" {
 				// Another browser, or the cookie ran out: the link can only be finished where
 				// it was asked for ("only in the browser you opened them in").
@@ -100,6 +100,9 @@ func (a *area) mountCallback(rt *gate.Router) error {
 				} else {
 					a.Sessions.ClearVerifier(w) // spent
 					a.Sessions.Start(w, tok)
+					if recovery && provider == "" {
+						a.recovery.keep(w, tok) // a reset link: no current password needed
+					}
 					exchanged = true
 				}
 			}

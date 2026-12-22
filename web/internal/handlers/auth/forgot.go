@@ -78,7 +78,7 @@ func (a *area) mountForgot(rt *gate.Router) error {
 			// Anything else, including an address GoTrue dislikes, reports as sent, and looks
 			// exactly like it, verifier cookie included.
 		}
-		a.Sessions.KeepVerifier(w, p)
+		a.Sessions.KeepRecoveryVerifier(w, p)
 		show(w, r, http.StatusOK, email, nil, nil, true)
 	}))
 	return nil
