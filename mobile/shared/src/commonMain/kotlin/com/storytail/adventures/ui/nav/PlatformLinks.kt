@@ -42,8 +42,9 @@ interface PlatformLinks {
      * an embedded web view would need its own PDF and image handling to show what the
      * platform already shows properly.
      *
-     * Both platforms check `mayOpenInBrowser` first and do nothing for anything it refuses:
-     * https, plus the app's own Supabase origin for the local stack.
+     * Both platforms open what `browserUrlFor` answers, and do nothing when that is null: https
+     * only, plus the app's own Supabase origin for the local stack. It changes nothing but the
+     * case of the scheme.
      */
     fun openUrl(url: String)
 }

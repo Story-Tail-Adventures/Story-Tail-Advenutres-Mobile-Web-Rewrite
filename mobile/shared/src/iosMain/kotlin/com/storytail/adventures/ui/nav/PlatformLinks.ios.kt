@@ -3,7 +3,7 @@ package com.storytail.adventures.ui.nav
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.storytail.adventures.config.SupabaseConfig
-import com.storytail.adventures.domain.trip.mayOpenInBrowser
+import com.storytail.adventures.domain.trip.browserUrlFor
 import platform.Foundation.NSURL
 import platform.UIKit.UIApplication
 
@@ -25,10 +25,10 @@ private class IosPlatformLinks : PlatformLinks {
     }
 
     override fun openUrl(url: String) {
-        if (!mayOpenInBrowser(url, SupabaseConfig.URL)) return
+        val address = browserUrlFor(url, SupabaseConfig.URL) ?: return
         // Straight to `open`, skipping `encodeForUrl`: the signed URL is already encoded and
         // running it through again would corrupt the signature. See the interface note.
-        open(url)
+        open(address)
     }
 
     private fun open(url: String) {
