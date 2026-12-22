@@ -58,10 +58,14 @@ const TrackCruisesHost = "cruise-pricing-api1.p.rapidapi.com"
 
 const baseURL = "https://" + TrackCruisesHost
 
-// maxResponseBody caps how much of one reply is read into memory. The largest real reply is
-// one page of sailings, 10 rows on the free tier and 100 on the next one up, so tens or hundreds
-// of kilobytes. 8 MiB leaves plenty of room.
-const maxResponseBody = 8 << 20
+// maxResponseBody caps how much of one reply is read into memory.
+//
+// HOW IT WAS CHOSEN. From below, by the biggest honest reply: one page of sailings at about 600
+// bytes a row, so 6 KB on the free tier (10 rows) and some 600 KB on the largest (1,000 rows).
+// From above, by the server's 512 MB: a hostile or broken reply of tiny values can take 25 to 50
+// times its size once parsed, so 1 MiB costs at most about 50 MB. If a real page ever comes close,
+// ask for smaller pages before raising this.
+const maxResponseBody = 1 << 20
 
 // SyncEndpoint mirrors the cruise_sync_endpoint enum, so a ledger row is one lookup away.
 type SyncEndpoint string

@@ -483,4 +483,63 @@ func TestClientRefusesOversizedReply(t *testing.T) {
 	if _, _, err := h.client.request(context.Background(), EndpointCruiseLines, "/x", nil); err != nil {
 		t.Errorf("a reply at the cap was refused: %v", err)
 	}
+
+	// A reply far past the cap is dropped just past it, not read to the end and then refused.
+	reply := &countedBody{left: 8 * maxResponseBody}
+	c, err := NewClient(ClientOptions{
+		APIKey: testKey,
+		HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: reply, ContentLength: -1, Request: r}, nil
+		})},
+		OnRequest: func(context.Context, RequestRecord) error { return nil },
+		Sleep:     noSleep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = c.request(context.Background(), EndpointCruiseLines, "/x", nil)
+	if e := asTrackError(t, err); e.Code != "response_too_large" {
+		t.Errorf("got %+v", e)
+	}
+	if reply.read != maxResponseBody+1 || !reply.closed {
+		t.Errorf("read %d bytes of a cap of %d, closed %v", reply.read, maxResponseBody, reply.closed)
+	}
 }
+
+// The cap is chosen against memory: a small server parses this, and a parsed reply is many times
+// its size on the wire. It still has to hold the biggest page the provider sells.
+func TestResponseCapFitsTheBiggestPageAndNoMore(t *testing.T) {
+	if maxResponseBody > 1<<20 {
+		t.Errorf("the cap is %d bytes, over 1 MiB", maxResponseBody)
+	}
+	page := fixture("LIVE_CRUISES_PAGE")
+	rows, _ := page.Get("data").Array()
+	b, err := js.Marshal(page)
+	if err != nil || len(rows) == 0 {
+		t.Fatal("no live page to measure", err)
+	}
+	if biggest := len(b) / len(rows) * 1000; biggest > maxResponseBody {
+		t.Errorf("1,000 rows like the live page are %d bytes, over the cap", biggest)
+	}
+}
+
+// countedBody is a reply of left bytes that counts how much of it was read.
+type countedBody struct {
+	left, read int
+	closed     bool
+}
+
+func (b *countedBody) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, io.EOF
+	}
+	n := min(len(p), b.left)
+	for i := range p[:n] {
+		p[i] = 'x'
+	}
+	b.left -= n
+	b.read += n
+	return n, nil
+}
+
+func (b *countedBody) Close() error { b.closed = true; return nil }
