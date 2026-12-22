@@ -59,6 +59,8 @@ func checkSecurityHeaders(t *testing.T, rec *httptest.ResponseRecorder, producti
 		"X-Content-Type-Options": "nosniff",
 		"X-Frame-Options":        "DENY",
 		"Referrer-Policy":        "strict-origin-when-cross-origin",
+		// No other site may embed our images, scripts or files.
+		"Cross-Origin-Resource-Policy": "same-origin",
 	} {
 		if got := h.Get(k); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)

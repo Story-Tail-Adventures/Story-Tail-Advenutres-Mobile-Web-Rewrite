@@ -174,6 +174,9 @@ func securityHeaders(next http.Handler, production bool) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		// Our own pages load our files from this same origin, and a browser client calling
+		// /functions/v1 from ALLOWED_ORIGIN uses CORS, which this header leaves alone.
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if production {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
