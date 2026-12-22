@@ -26,6 +26,8 @@
 \set ON_ERROR_STOP on
 
 BEGIN;
+-- The pg_temp helpers below are called as API roles, and new functions start closed.
+ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
 
 \set c_agent   '''0c7f0000-0000-7000-8000-000000000001'''
 \set c_account '''0c7f0000-0000-7000-8000-000000000002'''

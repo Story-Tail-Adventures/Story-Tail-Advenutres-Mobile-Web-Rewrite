@@ -3897,6 +3897,12 @@ The Supabase CLI also generates TypeScript types from the database schema (`supa
 > Phase 6). The Go code uses hand-written structs next to each caller, with every `*_cents`
 > field an `int64`, never decoded through `any`.
 
+**New objects in `public` start closed** (since 2026-12-22). A new function, table or sequence has
+no rights for `anon` or `authenticated` until its migration grants them, and `service_role` keeps
+its access. Row security has no default: each new table still needs `ENABLE ROW LEVEL SECURITY`.
+`supabase/tests/public_schema_closed_by_default.sql` lists every function `authenticated` may run
+and fails on one that is not on the list, or on a table with row security off.
+
 ### 22.2 Phasing the Schema
 
 Phase 1 migrations create:

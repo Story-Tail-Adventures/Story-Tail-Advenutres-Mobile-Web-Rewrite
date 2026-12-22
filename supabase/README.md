@@ -86,6 +86,12 @@ supabase db reset
 supabase gen types typescript --local > ../web/types/supabase.ts
 ```
 
+**New functions, tables and sequences start closed** to `anon` and `authenticated` (migration
+`20261222175234`). Grant what you mean to open, and add a function `authenticated` may run to the
+list in `tests/public_schema_closed_by_default.sql`. A SQL suite that calls its own `pg_temp`
+helpers as an API role needs this line right after `BEGIN;`, which rolls back with the suite:
+`ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;`
+
 ## The API is in Go, not here
 
 There are no Edge Functions in this repo any more. A new endpoint is a Go package under
