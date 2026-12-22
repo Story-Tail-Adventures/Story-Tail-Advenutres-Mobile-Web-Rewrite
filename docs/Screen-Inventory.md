@@ -128,6 +128,12 @@ hotel detail page — the terminal action is a quote request. Five empty states,
 §5's stale-data affordance when the response is served from cache and a budget-exhausted
 state that falls back to the curated catalog rather than erroring.
 
+**Search caps, ruled 2026-12-22.** Hotels mode runs at most 10 paid lookups an hour for one
+visitor and 30 a day for the whole site. Over the day's cap the page shows the
+budget-exhausted state. Over the hour's cap it shows a sixth state, which says search will be
+ready again within the hour. Both keep Gyasi's picks and the way to message him. There is no
+cache, so the stale-data affordance above does not appear on the web.
+
 #### 2.0.5 Public Property / Cruise / Tour Detail
 **Purpose:** Full detail page for a search result, anonymously viewable.
 **Primary elements:** Same content as authenticated Detail screen (gallery, description, amenities, itinerary); "Favorite" and "Request a Quote" CTAs that prompt registration; "Message Gyasi without an account" link (opens a prefilled email — see the phase note).

@@ -52,6 +52,8 @@ type providerError struct {
 	// never for network ones.
 	detail    string
 	permanent bool
+	// capped is set when nothing was sent because one of our own caps was reached.
+	capped Status
 }
 
 // Error is the code alone, never the detail, so wrapping or printing the error is safe.
@@ -105,10 +107,14 @@ func buildURL(searchURL string, params []param, apiKey string) string {
 }
 
 // fetch makes the search call, retrying a network failure or a 5xx at most maxRetries
-// times. It stops early when ctx ends: a visitor who left does not need the answer.
-func (s *Searcher) fetch(ctx context.Context, params []param) (*providerResponse, *providerError) {
+// times. It stops early when ctx ends: a visitor who left does not need the answer. Every
+// attempt is a lookup we may be billed for, so every attempt asks the caps first.
+func (s *Searcher) fetch(ctx context.Context, visitor string, params []param) (*providerResponse, *providerError) {
 	target := buildURL(s.searchURL, params, s.apiKey)
 	for attempt := 0; ; attempt++ {
+		if got := s.limit.take(s.now(), visitor); got != StatusOK {
+			return nil, &providerError{code: "capped", permanent: true, capped: got}
+		}
 		body, err := s.attempt(ctx, target)
 		if err == nil {
 			return body, nil

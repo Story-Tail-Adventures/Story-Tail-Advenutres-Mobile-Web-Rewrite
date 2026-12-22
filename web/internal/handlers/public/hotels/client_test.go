@@ -116,7 +116,7 @@ func TestRetryPolicy(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			fake, srv := newFake(t, c.replies...)
 			s, _ := testSearcher(t, srv.URL)
-			_, err := s.fetch(context.Background(), testParams())
+			_, err := s.fetch(context.Background(), "", testParams())
 			if err == nil {
 				t.Fatal("fetch succeeded, want an error")
 			}
@@ -169,7 +169,7 @@ func TestEachAttemptHasItsOwnDeadline(t *testing.T) {
 	s.timeout = 50 * time.Millisecond
 
 	start := time.Now()
-	_, err := s.fetch(context.Background(), testParams())
+	_, err := s.fetch(context.Background(), "", testParams())
 	if err == nil || err.code != codeNetwork {
 		t.Fatalf("err = %v, want %s", err, codeNetwork)
 	}

@@ -695,6 +695,15 @@ That last row deserves emphasis: **§1.3.1 requires compliance approval of the s
 > append-only ledger, and ceilings below the plan limits — all in migration
 > `20260909120000_hotel_search.sql`. The compliance row is answered by storing the
 > NORMALISED payload rather than the raw one, so what a reviewer sees is what we keep.
+>
+> **Amended 2026-12-22: how it works now, and a cap.** The web app calls the provider itself,
+> one call per search. The Edge Function above is retired, and there is still no cache and no
+> ledger. There is now a cap, ruled by the owner: at most **10 paid lookups an hour per
+> visitor** and **30 a day for the whole site**. Past either one nothing is sent, and the page
+> shows a gentle "come back soon" state beside Gyasi's picks. A retry counts as a lookup. The
+> count is kept in the web server's memory
+> (`web/internal/handlers/public/hotels/limit.go`), so a restart starts it again and each
+> running copy of the server would keep its own.
 
 **Practical notes:**
 

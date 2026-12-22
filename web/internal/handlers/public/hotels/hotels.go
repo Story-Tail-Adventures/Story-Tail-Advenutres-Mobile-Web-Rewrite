@@ -7,6 +7,10 @@
 // and the only cache left is SerpApi's own free one-hour reuse of an identical parameter
 // set, which is why query.go treats the outbound parameters as an interface.
 //
+// There IS a cap, since 2026-12-22 (owner ruling): ten lookups an hour for one visitor and
+// thirty a day for the whole site, counted in memory (limit.go). Past either one nothing is
+// sent, and the page says when to come back.
+//
 // The rules it holds:
 //
 //   - SERPAPI_API_KEY travels in the request's query string, because SerpApi offers no
@@ -49,6 +53,8 @@ type Config struct {
 	// BaseURL is SerpApi's origin. Empty means https://serpapi.com; tests point it at an
 	// httptest server. New panics on anything but https, or plain http to a loopback address.
 	BaseURL string
+	// Now is the clock, for the result's timestamp and the caps. Nil means time.Now.
+	Now func() time.Time
 }
 
 // Searcher runs hotel searches. It is safe for concurrent use.
@@ -61,6 +67,7 @@ type Searcher struct {
 	timeout   time.Duration
 	now       func() time.Time
 	sleep     func(context.Context, time.Duration) error
+	limit     limiter
 }
 
 // New returns a Searcher. It panics only on a BaseURL that would send the key in the clear
@@ -85,6 +92,10 @@ func New(c Config) *Searcher {
 	if log == nil {
 		log = slog.Default()
 	}
+	now := c.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &Searcher{
 		enabled:   c.Enabled,
 		apiKey:    c.APIKey,
@@ -92,7 +103,7 @@ func New(c Config) *Searcher {
 		log:       log,
 		searchURL: base + searchPath,
 		timeout:   attemptTimeout,
-		now:       time.Now,
+		now:       now,
 		sleep:     sleepCtx,
 	}
 }
@@ -141,6 +152,9 @@ type Args struct {
 	// SortBy is a SerpApi sort id: "3" lowest price, "8" highest rating, "13" most reviewed,
 	// or "" for Google's own relevance. Anything else becomes "".
 	SortBy string
+	// Visitor is the visitor's address (clientaddr.From), for the hourly cap only: it is never
+	// sent or logged. "" when there is none; those visitors share one allowance.
+	Visitor string
 }
 
 // Status is how a search ended. The page shows a different state for each.
@@ -151,9 +165,13 @@ const (
 	StatusOK Status = "ok"
 	// StatusEmpty means the provider answered and has nothing for that destination and stay.
 	StatusEmpty Status = "empty"
-	// StatusBudgetExhausted means SerpApi says the month's searches are spent. The page asks
-	// the visitor to come back rather than implying the site is broken.
+	// StatusBudgetExhausted means SerpApi says the month's searches are spent, or the site has
+	// used its own allowance for the day. The page asks the visitor to come back rather than
+	// implying the site is broken.
 	StatusBudgetExhausted Status = "budget_exhausted"
+	// StatusVisitorCap means this visitor has used the hour's allowance. The page asks them to
+	// come back within the hour.
+	StatusVisitorCap Status = "visitor_cap"
 	// StatusUnavailable is everything else: switched off, no key, a provider or network
 	// failure, or a reply that failed the checks. The page falls back to the curated catalog.
 	StatusUnavailable Status = "unavailable"
@@ -245,7 +263,7 @@ func (s *Searcher) Search(ctx context.Context, args Args) (res Result) {
 		s.log.Warn("hotels: search skipped, no destination or dates")
 		return Result{Status: StatusUnavailable}
 	}
-	raw, err := s.fetch(ctx, providerParams(canonical))
+	raw, err := s.fetch(ctx, args.Visitor, providerParams(canonical))
 	if err != nil {
 		return s.failed(err)
 	}
@@ -260,6 +278,10 @@ func (s *Searcher) Search(ctx context.Context, args Args) (res Result) {
 // the detail is the provider's own sentence, redacted, and it is the difference between
 // "bad key" and "no results that week" at 3am.
 func (s *Searcher) failed(err *providerError) Result {
+	if err.capped != "" {
+		s.log.Info("hotels: search skipped, over our own cap", "cap", string(err.capped))
+		return Result{Status: err.capped}
+	}
 	if isQuotaExhausted(err) {
 		s.log.Warn("hotels: the provider says the month is spent", statusAttr(err.status))
 		return Result{Status: StatusBudgetExhausted}

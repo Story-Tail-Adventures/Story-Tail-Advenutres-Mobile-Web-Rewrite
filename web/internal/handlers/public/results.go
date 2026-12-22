@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/clientaddr"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/content"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/handlers/public/hotels"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/handlers/public/search"
@@ -74,6 +75,7 @@ var (
 	hotelsEmpty       = stateCopy{"Nothing came back for that week.", "It happens — a small island in high season fills up. Try a wider range, or let me look properly; I can usually find a room a search engine can’t."}
 	hotelsUnavailable = stateCopy{"That search didn’t come back.", "Nothing you did — the hotel feed is quiet right now. Gyasi’s picks are still here, and so is he."}
 	hotelsExhausted   = stateCopy{"Live hotel search is resting today.", "We cap how often we call the hotel feed each month so this stays fast and free for everyone. It’ll be back tomorrow — and these are the places Gyasi actually books."}
+	hotelsPaused      = stateCopy{"Live hotel search is taking a short rest.", "It’ll be ready for you again within the hour. Until then, these are the places Gyasi actually books, and he’s happy to look for you."}
 	cruisesEmpty      = stateCopy{"No sailings on the books for that yet.", "The calendar fills in a few months out. Tell Gyasi roughly when you’re thinking and he’ll watch for it — he sails these lines himself."}
 	cruisesBroken     = stateCopy{"The sailing list didn’t come back.", "Nothing you did. Gyasi’s picks are still here, and so is he."}
 )
@@ -691,11 +693,11 @@ func (s *site) money(m content.Money) string {
 
 // ── Hotels ───────────────────────────────────────────────────────────────────────────────
 
-// renderHotels fills the live hotel list, or one of its five empty states.
+// renderHotels fills the live hotel list, or one of its six empty states.
 //
 // THE PRECONDITION IS THE FIRST QUOTA CONTROL. No destination or no dates means no request
 // at all: a hotel search without either is meaningless to the provider and would spend a
-// metered call to return noise.
+// metered call to return noise. The second is the cap on lookups (hotels/limit.go).
 func (s *site) renderHotels(d *page.Doc, r *http.Request, finder *hotels.Searcher, q search.SearchQuery) {
 	picks := q
 	picks.Mode = search.ModePicks
@@ -719,6 +721,7 @@ func (s *site) renderHotels(d *page.Doc, r *http.Request, finder *hotels.Searche
 		travelers = 2
 	}
 	minPrice, maxPrice := rateBounds(q.Rates)
+	visitor, _ := clientaddr.From(r.Header)
 	result := finder.Search(r.Context(), hotels.Args{
 		Destination:     q.Dest,
 		CheckIn:         q.CheckIn,
@@ -729,10 +732,14 @@ func (s *site) renderHotels(d *page.Doc, r *http.Request, finder *hotels.Searche
 		MinPriceDollars: minPrice,
 		MaxPriceDollars: maxPrice,
 		SortBy:          search.SerpSortBy(q.Sort),
+		Visitor:         visitor,
 	})
 	switch result.Status {
 	case hotels.StatusBudgetExhausted:
 		fail(hotelsExhausted, false)
+		return
+	case hotels.StatusVisitorCap:
+		fail(hotelsPaused, false)
 		return
 	case hotels.StatusEmpty:
 		fail(hotelsEmpty, false)

@@ -122,7 +122,7 @@ func TestTheKeyNeverEscapes(t *testing.T) {
 				t.Fatalf("the leak path is not real; it never held the key: %s", poisoned)
 			}
 
-			_, err := s.fetch(context.Background(), testParams())
+			_, err := s.fetch(context.Background(), "", testParams())
 			if err == nil {
 				t.Fatal("fetch succeeded, want a failure")
 			}
@@ -148,7 +148,7 @@ func TestTheKeyNeverEscapes(t *testing.T) {
 func TestANetworkErrorsDetailIsNeverLogged(t *testing.T) {
 	s, logs := testSearcher(t, "")
 	s.http = &http.Client{Transport: echoTransport{}}
-	_, err := s.fetch(context.Background(), testParams())
+	_, err := s.fetch(context.Background(), "", testParams())
 	if err == nil || err.code != codeNetwork {
 		t.Fatalf("err = %v, want %s", err, codeNetwork)
 	}
