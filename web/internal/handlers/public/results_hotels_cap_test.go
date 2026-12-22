@@ -87,6 +87,14 @@ func TestHotelSearchHasACap(t *testing.T) {
 		if !strings.Contains(last, resting) {
 			t.Error("over the day's cap, the page does not say it is resting today")
 		}
+		// The same words answer for a spent month, so they may promise neither.
+		for _, w := range []string{hotelsExhausted.Title, hotelsExhausted.Body} {
+			for _, bad := range []string{"month", "tomorrow", "hour"} {
+				if strings.Contains(w, bad) {
+					t.Errorf("the resting state says %q, which is not true of every cap", bad)
+				}
+			}
+		}
 		wait(24 * time.Hour)
 		if !strings.Contains(search("203.0.113.99", 1), aHotel) {
 			t.Error("a day later search is still resting")

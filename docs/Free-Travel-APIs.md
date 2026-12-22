@@ -698,9 +698,13 @@ That last row deserves emphasis: **§1.3.1 requires compliance approval of the s
 >
 > **Amended 2026-12-22: how it works now, and a cap.** The web app calls the provider itself,
 > one call per search. The Edge Function above is retired, and there is still no cache and no
-> ledger. There is now a cap, ruled by the owner: at most **10 paid lookups an hour per
+> ledger. There is now a cap, ruled by the owner: at most **10 paid searches an hour per
 > visitor** and **30 a day for the whole site**. Past either one nothing is sent, and the page
-> shows a gentle "come back soon" state beside Gyasi's picks. A retry counts as a lookup. The
+> shows a gentle "come back soon" state beside Gyasi's picks. A search counts once,
+> and only when the provider answered it: failed calls, retries and searches the visitor left do
+> not. A second ceiling, three times as large (30 an hour, 90 a day), limits
+> the requests sent whatever comes back. **Waiting on the owner:** 30 a day is about 900 a month
+> against the free plan's 250, and one address can use the whole site's day. The
 > count is kept in the web server's memory
 > (`web/internal/handlers/public/hotels/limit.go`), so a restart starts it again and each
 > running copy of the server would keep its own.

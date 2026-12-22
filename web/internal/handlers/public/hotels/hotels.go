@@ -7,9 +7,10 @@
 // and the only cache left is SerpApi's own free one-hour reuse of an identical parameter
 // set, which is why query.go treats the outbound parameters as an interface.
 //
-// There IS a cap, since 2026-12-22 (owner ruling): ten lookups an hour for one visitor and
-// thirty a day for the whole site, counted in memory (limit.go). Past either one nothing is
-// sent, and the page says when to come back.
+// There IS a cap, since 2026-12-22 (owner ruling): ten answered searches an hour for one
+// visitor and thirty a day for the whole site, counted in memory (limit.go), with a larger
+// ceiling on requests that got no answer. Past any of them nothing is sent, and the page says
+// so kindly.
 //
 // The rules it holds:
 //

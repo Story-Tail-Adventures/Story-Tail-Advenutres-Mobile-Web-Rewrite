@@ -54,6 +54,9 @@ type providerError struct {
 	permanent bool
 	// capped is set when nothing was sent because one of our own caps was reached.
 	capped Status
+	// billed is set when the provider answered 2xx without reporting an error of its own, so
+	// the search is likely on the bill even though we could not use the reply.
+	billed bool
 }
 
 // Error is the code alone, never the detail, so wrapping or printing the error is safe.
@@ -107,18 +110,37 @@ func buildURL(searchURL string, params []param, apiKey string) string {
 }
 
 // fetch makes the search call, retrying a network failure or a 5xx at most maxRetries
-// times. It stops early when ctx ends: a visitor who left does not need the answer. Every
-// attempt is a lookup we may be billed for, so every attempt asks the caps first.
+// times. It stops early when ctx ends: a visitor who left does not need the answer.
+//
+// The caps are asked before anything is sent (limit.go). The search holds one paid place,
+// kept if any of its attempts got a billable reply and given back if none did; each attempt
+// also counts against the larger ceiling on requests.
 func (s *Searcher) fetch(ctx context.Context, visitor string, params []param) (*providerResponse, *providerError) {
+	if err := ctx.Err(); err != nil {
+		return nil, s.networkError(err)
+	}
+	place, got := s.limit.reserve(s.now(), visitor)
+	if got != StatusOK {
+		return nil, overCap(got)
+	}
+	billed := false
+	defer func() {
+		if !billed {
+			s.limit.release(place)
+		}
+	}()
+
 	target := buildURL(s.searchURL, params, s.apiKey)
 	for attempt := 0; ; attempt++ {
-		if got := s.limit.take(s.now(), visitor); got != StatusOK {
-			return nil, &providerError{code: "capped", permanent: true, capped: got}
+		if got := s.limit.attempt(s.now(), visitor); got != StatusOK {
+			return nil, overCap(got)
 		}
 		body, err := s.attempt(ctx, target)
 		if err == nil {
+			billed = true
 			return body, nil
 		}
+		billed = billed || err.billed
 		if err.permanent || attempt >= maxRetries || ctx.Err() != nil {
 			return nil, err
 		}
@@ -126,6 +148,11 @@ func (s *Searcher) fetch(ctx context.Context, visitor string, params []param) (*
 			return nil, err
 		}
 	}
+}
+
+// overCap is a search one of our own caps stopped.
+func overCap(which Status) *providerError {
+	return &providerError{code: "capped", permanent: true, capped: which}
 }
 
 // attempt is one request with its own deadline.
@@ -144,16 +171,22 @@ func (s *Searcher) attempt(ctx context.Context, target string) (*providerRespons
 	}
 	defer resp.Body.Close()
 
+	answered := resp.StatusCode >= 200 && resp.StatusCode <= 299
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if len(raw) > maxBodyBytes {
-		return nil, newProviderError(resp.StatusCode, "provider_too_large", "response over 8 MiB", true, s.apiKey)
+		tooLarge := newProviderError(resp.StatusCode, "provider_too_large", "response over 8 MiB", true, s.apiKey)
+		tooLarge.billed = answered
+		return nil, tooLarge
 	}
 	var body *providerResponse
 	if readErr == nil {
 		body = decodeProvider(raw)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 || body == nil || body.failed() {
-		return nil, toError(resp.StatusCode, body, s.apiKey)
+	if !answered || body == nil || body.failed() {
+		failed := toError(resp.StatusCode, body, s.apiKey)
+		// "No results" comes back as a 200 with an error sentence, and is still a search made.
+		failed.billed = answered && (body == nil || strings.Contains(failed.detail, "returned any results"))
+		return nil, failed
 	}
 	return body, nil
 }
