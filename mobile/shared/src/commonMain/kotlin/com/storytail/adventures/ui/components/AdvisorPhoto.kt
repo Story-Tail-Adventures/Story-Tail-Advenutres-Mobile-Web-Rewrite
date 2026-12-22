@@ -25,11 +25,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import io.ktor.client.HttpClient
+import io.ktor.client.HttpClientConfig
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -98,9 +100,7 @@ fun AdvisorPhoto(
  * every bubble that scrolls in. Decoding runs off the main thread.
  */
 private object PhotoCache {
-    private val client by lazy {
-        HttpClient { install(HttpTimeout) { requestTimeoutMillis = TIMEOUT_MS } }
-    }
+    private val client by lazy { HttpClient { photoTimeout() } }
     private val lock = Mutex()
     private val loads = mutableMapOf<String, Deferred<ImageBitmap?>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -124,9 +124,11 @@ private object PhotoCache {
     }
 
     private const val MAX_BYTES = 2 * 1024 * 1024
+}
 
-    /** Long enough for a slow phone network: a failure is remembered for the process. */
-    private const val TIMEOUT_MS = 30_000L
+/** The whole download, body included. Long enough for a slow phone network: a failure is remembered. */
+internal fun HttpClientConfig<*>.photoTimeout(millis: Long = 30_000) {
+    install(HttpTimeout) { requestTimeoutMillis = millis }
 }
 
 /**
@@ -140,9 +142,13 @@ internal suspend fun fetchPhotoBytes(client: HttpClient, url: String, maxBytes: 
         if (!response.status.isSuccess() || (declared != null && declared > maxBytes)) {
             null
         } else {
-            response.bodyAsChannel().readBuffer(maxBytes + 1L).readByteArray().takeIf { it.size <= maxBytes }
+            response.bodyAsChannel().readAtMost(maxBytes)
         }
     }
+
+/** Everything in the channel, or null as soon as one byte more than [maxBytes] has been read. */
+internal suspend fun ByteReadChannel.readAtMost(maxBytes: Int): ByteArray? =
+    readBuffer(maxBytes + 1L).readByteArray().takeIf { it.size <= maxBytes }
 
 /**
  * Choosing a profile photo (§3.12.1). Common code cannot reach the platform's photo picker, so

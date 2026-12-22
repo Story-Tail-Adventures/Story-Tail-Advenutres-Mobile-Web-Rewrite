@@ -19,10 +19,10 @@ import kotlinx.coroutines.currentCoroutineContext
 /** One canned answer. [headers] replaces the JSON default when a test needs its own. */
 class FakeAnswer(
     val status: Int = 200,
-    val body: ByteArray,
+    val body: ByteReadChannel,
     val headers: HeadersBuilder.() -> Unit = { append(HttpHeaders.ContentType, "application/json") },
 ) {
-    constructor(json: String, status: Int = 200) : this(status, json.encodeToByteArray())
+    constructor(json: String, status: Int = 200) : this(status, ByteReadChannel(json.encodeToByteArray()))
 }
 
 /**
@@ -42,7 +42,7 @@ class FakeHttpEngine(private val answer: suspend (HttpRequestData) -> FakeAnswer
             requestTime = GMTDate(),
             headers = Headers.build(reply.headers),
             version = HttpProtocolVersion.HTTP_1_1,
-            body = ByteReadChannel(reply.body),
+            body = reply.body,
             callContext = currentCoroutineContext() + Job(data.executionContext),
         )
     }
