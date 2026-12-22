@@ -3929,6 +3929,32 @@ Three rules for changes once data exists:
 
 Postgres enums can be extended with `ALTER TYPE ... ADD VALUE`, but only one value at a time and it can't be done inside a transaction in older Postgres versions. For frequently-evolving lookup-style values (`document_kind`, `event_type`), the model uses CHECK-constrained text instead of true enums; for stable values (`trip_status`, `user_role`), it uses real enums.
 
+### 22.5 Foreign Key Indexes
+
+Postgres does not index a foreign key by itself. Without one, deleting or merging a parent row
+reads the whole child table. These were added on 2026-12-22, on top of each entity's **Indexes:**
+line, and are named `<table>_<column>_fk`. A nullable column is indexed only where it is not null.
+
+| Table | Columns |
+|---|---|
+| `client_note` | `client_id` |
+| `itinerary_activity` | `itinerary_day_id`, `component_id` |
+| `message` | `sender_user_id` |
+| `trip_component` | `supplier_id` |
+| `commission` | `component_id`, `import_id` |
+| `document` | `owner_user_id` |
+| `travel_document` | `companion_id`, `document_id` |
+| `testimonial` | `trip_id` |
+| `push_outbox` | `conversation_id`, `latest_message_id`, `lead_id`, `trip_id` |
+| `email_outbox` | `client_user_id`, `conversation_id`, `latest_message_id` |
+| `email_token` | `client_user_id`, `conversation_id` |
+| `agent_alert_email` | `conversation_id`, `lead_id`, `trip_id` |
+| `agent_auto_reply` | `conversation_id`, `message_id` |
+| `inbound_email` | `message_id` |
+
+Keys left without an index, and why, are listed in migration `20261222175240`. Index a new foreign
+key on any table that grows; `supabase/tests/foreign_key_indexes.sql` holds the list above.
+
 ---
 
 ## 23. Open Questions
@@ -4406,7 +4432,8 @@ half of why a 401 went unnoticed for weeks.
 
 **Deliberately not a verdict log.** A raise rolls its own transaction back, so anything
 `cruise_sync_watchdog()` wrote about a FAILURE would vanish — the one case worth recording.
-The cron log is the record; this table only makes the reply findable. Rows older than 90
+The cron log is the record, and it is kept for 14 days (`cron_run_log_purge()`, daily); this
+table only makes the reply findable. Rows older than 90
 days are pruned on the watchdog's healthy path.
 
 **Absence is the signal.** A tick that raised on a malformed secret, or no-opped because the
