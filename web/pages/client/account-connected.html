@@ -3,9 +3,9 @@
   Screen 2.5.8 Connected Accounts (docs/Screen-Inventory.md §2.5.8). Ports
   web/app/(client)/account/connected/{page,content}.tsx; copy word for word from CONNECTED.
 
-  TWO PROVIDERS, NOT THREE. The artboard adds a Facebook row marked "Not connected ·
-  available"; auth_provider is ENUM ('email','google','apple'), so a provider we do not
-  support cannot be connected and drawing it as available is a promise nothing keeps.
+  GOOGLE ONLY. The artboard adds a Facebook row marked "Not connected · available" and an
+  Apple one; neither is offered (Apple was ruled out 2026-12-23), and drawing a provider we
+  do not support as available is a promise nothing keeps.
 
   BOTH ACTIONS ARE DISABLED, with the reason on them. Linking and unlinking need
   supabase.auth.linkIdentity / unlinkIdentity and a re-authentication story; neither is

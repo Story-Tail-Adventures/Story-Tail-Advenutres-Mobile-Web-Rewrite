@@ -48,9 +48,8 @@ type Config struct {
 	// production when unset, rather than inventing an address.
 	InquiryEmail string
 
-	// OAuth buttons render disabled until their provider is configured.
+	// The Google button renders disabled until this is on.
 	GoogleAuthEnabled bool
-	AppleAuthEnabled  bool
 
 	// HotelSearchEnabled is the kill switch for live hotel search, which spends a metered
 	// budget on a public page. On when unset or "true", off when "false"; any other value
@@ -181,7 +180,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	c.GoogleAuthEnabled = getenv("AUTH_GOOGLE_ENABLED") == "true"
-	c.AppleAuthEnabled = getenv("AUTH_APPLE_ENABLED") == "true"
 	switch strings.ToLower(strings.TrimSpace(getenv("HOTEL_SEARCH_ENABLED"))) {
 	case "", "true":
 		c.HotelSearchEnabled = true
@@ -492,7 +490,6 @@ func (c Config) LogValue() slog.Value {
 		slog.Bool("supabase_anon_key_set", c.SupabaseAnonKey != ""),
 		slog.Bool("inquiry_email_set", c.InquiryEmail != ""),
 		slog.Bool("google_auth", c.GoogleAuthEnabled),
-		slog.Bool("apple_auth", c.AppleAuthEnabled),
 		slog.Bool("hotel_search_enabled", c.HotelSearchEnabled),
 		slog.Bool("analytics_configured", c.AnalyticsMeasurementID != ""),
 		slog.Bool("serpapi_key_set", c.SerpAPIKey != ""),

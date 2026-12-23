@@ -82,6 +82,16 @@ func TestToAccountView(t *testing.T) {
 	if v := toAccountView(accountFixture(t, map[string]any{"hasPassword": false, "providers": []string{"google"}}), accNow); v.SocialOnly != "Google" {
 		t.Errorf("google only = %q", v.SocialOnly)
 	}
+	// A provider we do not offer still hides Reset, which the server refuses, without naming it.
+	if v := toAccountView(accountFixture(t, map[string]any{"hasPassword": false, "providers": []string{"apple"}}), accNow); v.SocialOnly != "another account" {
+		t.Errorf("apple only = %q", v.SocialOnly)
+	}
+	if v := toAccountView(accountFixture(t, map[string]any{"hasPassword": false, "providers": []string{"apple", "google"}}), accNow); v.SocialOnly != "Google" {
+		t.Errorf("apple and google = %q", v.SocialOnly)
+	}
+	if v := toAccountView(accountFixture(t, map[string]any{"hasPassword": false, "providers": []string{"email"}}), accNow); v.SocialOnly != "" {
+		t.Errorf("email with no password = %q", v.SocialOnly)
+	}
 	if v := toAccountView(accountFixture(t, map[string]any{"emailVerifiedAt": nil, "invitedAt": "2026-10-16T18:00:00Z", "hasPassword": false}), accNow); !v.InvitePending {
 		t.Error("an unconfirmed invited sign-in is a pending invite")
 	}

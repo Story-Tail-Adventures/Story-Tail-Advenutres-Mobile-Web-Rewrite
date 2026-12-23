@@ -243,14 +243,14 @@ from one network address gets a calm "Please try again a little later".
 #### 2.1.1 Login Screen
 **Purpose:** Authenticate a returning client.
 **Wrong password:** one answer whether or not the account exists, saying a new password can be chosen, with a link to 2.1.4.
-**Primary elements:** Story-Tail branded header; email field; password field; "Sign in" CTA; "Sign in with Google" and "Sign in with Apple" buttons; "Forgot password?" link; "Create an account" link; legal footer.
+**Primary elements:** Story-Tail branded header; email field; password field; "Sign in" CTA; "Sign in with Google" button (no Apple button: ruled out 2026-12-23, BRD §6.1); "Forgot password?" link; "Create an account" link; legal footer.
 **Key actions:** Sign in with credentials; sign in with social; navigate to registration or password reset.
 **Entry points:** App launch; logged-out web visit; deep link to an authenticated screen.
 **Related screens:** MFA Challenge, Dashboard, Forgot Password, Registration.
 
 #### 2.1.2 Registration / Sign Up Screen
 **Purpose:** Create a new client account.
-**Primary elements:** Story-Tail branded header; first name; last name; email; password (with strength meter); password confirmation; checkbox for terms of service and privacy policy; "Create account" CTA; "Sign up with Google" / "Sign up with Apple"; link to existing-account sign-in.
+**Primary elements:** Story-Tail branded header; first name; last name; email; password (with strength meter); password confirmation; checkbox for terms of service and privacy policy; "Create account" CTA; "Sign up with Google" (no Apple button: ruled out 2026-12-23, BRD §6.1); link to existing-account sign-in.
 **Key actions:** Submit registration; sign up via social provider; review terms.
 **The password typed here is not the one they keep:** *(2026-12-22)* it is cleared when the email is confirmed, and they choose their password then (2.1.5). The "check your email" panel says so.
 **Entry points:** Login screen "Create an account" link; marketing site CTAs; referral links from agent.
@@ -1278,7 +1278,8 @@ gate (2.0.6) sits in front of it rather than beside it.
 > would mean is "has a current session", which is what every row in the list already means.
 >
 > **The password section is conditional on `auth_provider = 'email'`.** The enum is
-> `('email','google','apple')`, so a Google or Apple account has no password: "Last changed
+> `('email','google','apple')` (`apple` is unused, see 2.5.8), and an account that signs in
+> through a provider has no password: "Last changed
 > 14 March" is a fabrication for them and "Change password" leads nowhere. Those accounts get
 > a "How you sign in" card pointing at Connected Accounts instead. This is the same hole
 > 2.5.10 closes by confirming with a typed email rather than a password — it has to be closed
@@ -1298,20 +1299,21 @@ gate (2.0.6) sits in front of it rather than beside it.
 
 #### 2.5.8 Connected Accounts
 **Purpose:** Manage social login linkages.
-**Primary elements:** Google account link state; Apple account link state; connect/disconnect actions.
+**Primary elements:** Google account link state; connect/disconnect actions.
 **Key actions:** Connect; disconnect.
 **Entry points:** Account Overview, Security Settings.
 **Related screens:** Login.
 
-> **This spec is already correct and should stay as written — Google and Apple only.**
-> `auth_provider` is `ENUM ('email','google','apple')` and `web/lib/auth/providers.ts` carries
-> the same two. The desktop artboard adds a Facebook row marked "Not connected · available",
-> which is not a provider we have and reads as one call away; it is dropped, and this line is
-> the authority.
+> **Amended 2026-12-23: Google only.** Gyasi ruled that Sign in with Apple will not be added, so
+> the Apple row is gone and this line is the authority. `auth_provider` keeps its `apple` value,
+> unused (Data-Model §5.1). If a stored account ever carries it, the screens still draw, and say
+> "another account" rather than naming a provider we do not offer. The desktop artboard also
+> adds a Facebook row marked "Not connected · available", which is not a provider we have and
+> reads as one call away; it is dropped too.
 >
 > **The real hazard here is a permanent lockout, and the screen must refuse it server-side.**
-> Disconnecting the last identity on an account with no password (`auth_provider` google or
-> apple) leaves no way back in. The refusal belongs in an Edge Function, not in a disabled
+> Disconnecting the last identity on an account with no password (any `auth_provider` other
+> than `email`) leaves no way back in. The refusal belongs in an Edge Function, not in a disabled
 > button and not in a reliance on GoTrue's own guard. This is the same OAuth-shaped gap 2.5.7
 > closes on the password card and 2.5.10 closes on its confirmation field — three screens,
 > one assumption to stop making.
@@ -1379,8 +1381,8 @@ gate (2.0.6) sits in front of it rather than beside it.
 
 > **Amended 2026-09-10.** Three changes, one of which is a blocker on building the screen.
 >
-> **Confirmation is a typed email address, not a password re-entry.** `auth_provider` is
-> `('email','google','apple')`, so a Google or Apple account has no password and the password
+> **Confirmation is a typed email address, not a password re-entry.** An account that signs in
+> through a provider (Google; Apple was ruled out 2026-12-23) has no password, and the password
 > field is a wall those accounts cannot pass. Typing your own address works for every account
 > shape, and the server pairs it with a recent-auth check on the first-factor timestamp.
 >
@@ -3429,7 +3431,7 @@ These tools let the agent help less-technical clients with login issues.
 >   is spent only when a person presses it (a server action calling `verifyOtp`), never on a
 >   GET, because mail scanners open every link and would use it up first (review 2026-10-16).
 >   Admin-made links are not PKCE, so `/auth/callback` cannot finish them. **Reset is
->   hidden for a client whose only sign-in is Google or Apple** ("Signs in with Google");
+>   hidden for a client whose only sign-in is Google** ("Signs in with Google");
 >   magic link still works for them.
 > - **3.9.4 Verify email**: requires a written note of how the advisor confirmed it (at least
 >   20 characters), kept in the audit row, which is written before GoTrue is called. Refused

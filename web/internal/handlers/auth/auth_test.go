@@ -476,7 +476,7 @@ func TestLinkAccountSignsInBeforeItLinks(t *testing.T) {
 	if rec := hn.client().get("/link-account?provider=myspace"); rec.Code != 404 {
 		t.Errorf("unknown provider = %d", rec.Code)
 	}
-	has(t, hn.client().get("/link-account?provider=apple"), "Sign in &amp; link Apple")
+	has(t, hn.client().get("/link-account?provider=google"), "Sign in &amp; link Google")
 
 	hn.f.on("POST /auth/v1/token", 400, map[string]any{"code": "invalid_credentials"})
 	rec := hn.client().post("/link-account", url.Values{"provider": {"google"}, "email": {jordan}, "password": {"wrong"}})
@@ -500,6 +500,38 @@ func TestLinkAccountSignsInBeforeItLinks(t *testing.T) {
 	// A provider URL that is not https never becomes a redirect.
 	hn.f.on("GET /auth/v1/user/identities/authorize", 200, map[string]any{"url": "javascript:alert(1)"})
 	where(t, hn.client().post("/link-account", url.Values{"provider": {"google"}, "email": {jordan}, "password": {jordanPW}}), 303, "/dashboard")
+}
+
+// Sign in with Apple is not offered (ruled out 2026-12-23, BRD §6.1), so a request that names
+// it gets exactly what a made-up provider gets, on every address that takes a provider.
+func TestAppleIsRefusedLikeAnUnknownProvider(t *testing.T) {
+	hn := newHarness(t, opts{google: true})
+	for name, try := range map[string]func(provider string) *httptest.ResponseRecorder{
+		"start": func(p string) *httptest.ResponseRecorder {
+			return hn.client().post("/auth/oauth", url.Values{"provider": {p}})
+		},
+		"link page": func(p string) *httptest.ResponseRecorder {
+			return hn.client().get("/link-account?provider=" + p)
+		},
+		"link post": func(p string) *httptest.ResponseRecorder {
+			return hn.client().post("/link-account", url.Values{"provider": {p}, "email": {jordan}, "password": {jordanPW}})
+		},
+		"callback collision": func(p string) *httptest.ResponseRecorder {
+			return hn.client().get("/auth/callback?error_code=identity_already_exists&provider=" + p)
+		},
+	} {
+		apple, unknown := try("apple"), try("myspace")
+		if apple.Code != unknown.Code || apple.Header().Get("Location") != unknown.Header().Get("Location") {
+			t.Errorf("%s: apple = %d %q, an unknown provider = %d %q", name,
+				apple.Code, apple.Header().Get("Location"), unknown.Code, unknown.Header().Get("Location"))
+		}
+	}
+	if n := len(hn.f.seen("POST /auth/v1/token")); n != 0 {
+		t.Errorf("GoTrue was asked to sign in %d times for a provider we do not offer", n)
+	}
+	for _, path := range []string{"/login", "/register"} {
+		hasNot(t, hn.client().get(path), "with Apple", `value="apple"`)
+	}
 }
 
 // --- Sign-out and the chrome endpoint ------------------------------------------------------
@@ -580,7 +612,7 @@ func TestNoSocialButtonBelongsToTheEmailForm(t *testing.T) {
 		for _, path := range []string{"/login", "/register"} {
 			body := newHarness(t, o).client().get(path).Body.String()
 			for _, b := range strings.Split(body, "<button")[1:] {
-				if strings.Contains(b, "Google") || strings.Contains(b, "Apple") {
+				if strings.Contains(b, "Google") {
 					if !strings.Contains(b, `form="auth-oauth"`) {
 						t.Errorf("%s: a social button the email form owns: <button%s", path, b[:120])
 					}
@@ -615,7 +647,7 @@ func TestFormActionIsWidenedOnlyWhereAFormLeavesTheSite(t *testing.T) {
 	if got := formAction(on.client().get("/forgot-password")); got != "form-action 'self'" {
 		t.Errorf("forgot-password: %q", got)
 	}
-	if got := formAction(off.client().get("/link-account?provider=apple")); got != "form-action 'self' "+off.base+" https://appleid.apple.com" {
+	if got := formAction(off.client().get("/link-account?provider=google")); got != "form-action 'self' "+off.base+" https://accounts.google.com" {
 		t.Errorf("link-account: %q", got)
 	}
 }

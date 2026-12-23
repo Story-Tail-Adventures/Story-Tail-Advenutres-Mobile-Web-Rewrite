@@ -371,11 +371,14 @@ func emailRefusal(kind signinemail.Kind, s *snapshot, now time.Time) string {
 	if truthy(s.LockedAt) || banned(s, now) {
 		return "Their account is locked. Unlock it first."
 	}
-	// Reset is refused only for a Google- or Apple-only sign-in. An email sign-in with no
+	// Reset is refused only for a sign-in that goes through a provider, with no password. An email sign-in with no
 	// password yet (an accepted invite, or one verified by hand) is exactly who a recovery
 	// link helps: it lets them choose one. Found clicking through 2026-10-16.
 	if kind == signinemail.Reset && !s.HasPassword && slices.ContainsFunc(s.Providers, func(p string) bool { return p != "email" }) {
-		return "They sign in with Google or Apple, so there's no password to reset."
+		if slices.Contains(s.Providers, "google") {
+			return "They sign in with Google, so there's no password to reset."
+		}
+		return "They sign in with another account, so there's no password to reset."
 	}
 	return ""
 }

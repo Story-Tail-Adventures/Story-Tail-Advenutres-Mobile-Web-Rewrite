@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -14,11 +15,28 @@ func TestConnectedShowsWhichProviderSignedYouIn(t *testing.T) {
 
 	has(t, rec, "Connected accounts", "How you sign in.",
 		"Google", ">Connected<", ">Unlink<",
-		"Apple", ">Not connected<", ">Link<",
 		// Signed in through a provider, so there is no password on this account.
 		esc("You sign in through the provider above"),
 		esc("Unlinking never deletes anything."))
-	hasNot(t, rec, esc("You sign in with an email address and password."))
+	hasNot(t, rec, esc("You sign in with an email address and password."), ">Not connected<")
+}
+
+// auth_provider keeps an unused apple value (Data-Model §5.1). If a stored account ever carries
+// it, both screens still draw, and neither names a provider the app does not offer.
+func TestAStoredAppleAccountStillRendersWithNeutralWording(t *testing.T) {
+	hn := newHarness(t)
+	hn.f.rows("account", map[string]any{"auth_provider": "apple"})
+	c := hn.signedIn()
+	for _, path := range []string{"/account/connected", "/account/security"} {
+		rec := c.get(path)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s = %d", path, rec.Code)
+		}
+		has(t, rec, esc("You sign in with another account, so there is no password here to change."))
+		hasNot(t, rec, "Apple", "with apple", esc("the provider above"), esc("You sign in with an email address"))
+	}
+	// Google is still the one row, and it is not the account they use.
+	has(t, c.get("/account/connected"), "Google", ">Not connected<")
 }
 
 func TestAnEmailAccountIsToldWhatLinkingWouldBuy(t *testing.T) {
@@ -38,18 +56,18 @@ func TestAFailedProviderReadDoesNotClaimNothingIsConnected(t *testing.T) {
 	rec := hn.signedIn().get("/account/connected")
 	// The rows still draw, because the page is about how sign-in works — but nothing says
 	// "Connected", and the note is the one that is true either way.
-	has(t, rec, "Google", "Apple", esc("You sign in with an email address and password."))
+	has(t, rec, "Google", esc("You sign in with an email address and password."))
 	hasNot(t, rec, ">Unlink<", ">Connected<")
 }
 
-// The artboard adds a Facebook row marked "Not connected · available". auth_provider is an
-// ENUM of three, so a provider it cannot hold is not available and must not be drawn.
-func TestOnlyTheProvidersTheEnumCanHoldAreDrawn(t *testing.T) {
+// The artboard adds a Facebook row marked "Not connected · available", and Apple was ruled out
+// on 2026-12-23. A provider the app does not offer must not be drawn.
+func TestOnlyTheProvidersWeOfferAreDrawn(t *testing.T) {
 	hn := newHarness(t)
 	body := hn.signedIn().get("/account/connected").Body.String()
-	for _, never := range []string{"Facebook", "Twitter", "GitHub"} {
+	for _, never := range []string{"Apple", "Facebook", "Twitter", "GitHub"} {
 		if strings.Contains(body, never) {
-			t.Errorf("the page offers %s, which auth_provider cannot hold", never)
+			t.Errorf("the page offers %s, which the app does not", never)
 		}
 	}
 }
@@ -77,7 +95,7 @@ func TestNeitherActionPretendsToWork(t *testing.T) {
 			list = list[:j]
 		}
 	}
-	if got := strings.Count(list, "Coming with the next release"); got != 4 {
+	if got := strings.Count(list, "Coming with the next release"); got != 2 {
 		t.Errorf("the reason appears %d times in the list, want one per button and one per wrapper", got)
 	}
 }

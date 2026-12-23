@@ -15,8 +15,9 @@ import (
 // /auth/callback finishes it.
 // Ports web/app/auth/callback/route.ts and signInWithProviderAction (web/lib/auth/actions.ts).
 
-// The OAuth providers the app offers (web/lib/auth/providers.ts).
-var providerLabel = map[string]string{"google": "Google", "apple": "Apple"}
+// The OAuth providers the app offers: Google only. Sign in with Apple was ruled out 2026-12-23
+// (docs/BRD.md §6.1), so its name is refused like any other we do not know.
+var providerLabel = map[string]string{"google": "Google"}
 
 func isProvider(v string) bool { _, ok := providerLabel[v]; return ok }
 
@@ -32,20 +33,14 @@ func isIdentityCollision(code string) bool {
 }
 
 func (a *area) providerEnabled(p string) bool {
-	switch p {
-	case "google":
-		return a.Config.GoogleAuthEnabled
-	case "apple":
-		return a.Config.AppleAuthEnabled
-	}
-	return false
+	return p == "google" && a.Config.GoogleAuthEnabled
 }
 
 func (a *area) mountCallback(rt *gate.Router) error {
-	// Start an OAuth sign-in (Screens 2.1.1, 2.1.2, 2.0.6): the social buttons post here with
+	// Start an OAuth sign-in (Screens 2.1.1, 2.1.2, 2.0.6): the social button posts here with
 	// the form's next. A provider that is off, or a server with no Supabase, answers 204 and
-	// the browser stays where it was, as Next's action returned without a word: the buttons
-	// are already drawn disabled, and anyone past that is posting by hand.
+	// the browser stays where it was, as Next's action returned without a word: the button
+	// is already drawn disabled, and anyone past that is posting by hand.
 	rt.Public("POST /auth/oauth", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		form, ok := web.Form(w, r)
 		if !ok {

@@ -1715,11 +1715,10 @@ private data class NameRow(
     val preferred_name: String? = null,
 ) {
     /**
-     * `handle_new_user()` falls back to the literal 'New' when a sign-up carried no name —
-     * a social provider that sends no name claims, which Apple does after the first
-     * authorization. Greeting somebody as "New" is worse than greeting them as nobody in
-     * particular, so the placeholder is treated as absent. Same call as
-     * OnboardingRepository's greetableName.
+     * `handle_new_user()` falls back to the literal 'New' when a sign-up carried no name,
+     * for instance from a social provider that sends no name claims. Greeting
+     * somebody as "New" is worse than greeting them as nobody in particular, so the
+     * placeholder is treated as absent. Same call as OnboardingRepository's greetableName.
      */
     fun greetable(): String? =
         (preferred_name?.takeIf { it.isNotBlank() } ?: first_name?.takeIf { it.isNotBlank() })

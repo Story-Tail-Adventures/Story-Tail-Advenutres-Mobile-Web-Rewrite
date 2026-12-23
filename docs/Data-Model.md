@@ -181,7 +181,7 @@ The final section is **Open Questions** — areas where the model is intentional
 | `email` | `citext` | No | PII | Unique. Citext = case-insensitive |
 | `email_verified_at` | `timestamptz` | Yes | Internal | Null until verified |
 | `password_hash` | `text` | Yes | Tokenized | Null when social-only login |
-| `auth_provider` | `text` | No | Internal | `email`, `google`, `apple` |
+| `auth_provider` | `text` | No | Internal | `email`, `google`, `apple`. `apple` is unused: Sign in with Apple was ruled out 2026-12-23 (BRD §6.1), and the value stays because Postgres cannot drop one from an enum without rebuilding the type |
 | `auth_provider_id` | `text` | Yes | Internal | OAuth subject ID where applicable |
 | `mfa_required` | `boolean` | No | Internal | `true` for all Agent accounts. Enforced by role, not by reading this column: agent Edge Functions (`requireAgentId`) and `current_agent_id()` require an `aal2` session (Tech-Recommendations §7) |
 | `mfa_enrolled_at` | `timestamptz` | Yes | Internal | Null until MFA setup completes |
@@ -234,10 +234,10 @@ shadow something GoTrue already maintains (`auth.users.encrypted_password`,
 3. `name` / `full_name`, split on the first space
 4. the placeholders `New` / `Traveler`
 
-Branch 2 exists because without it every Google and Apple sign-up created
+Branch 2 exists because without it every social sign-up created
 `client.first_name = 'New'` — not just in the greeting but in the CRM row, on the trip, and
 as the "agent's spelling" that adoption preserves. Branch 4 stays reachable regardless:
-Apple sends name claims on the first authorization only and nothing on later ones.
+a provider can send no name claims at all.
 
 **A CONFIRMED sign-up adopts an existing Client; sign-up itself never does.** The agent
 routinely creates a Client record — and starts planning a trip against it — before the
@@ -339,7 +339,7 @@ CREATE TABLE account (
     email           citext NOT NULL,
     email_verified_at timestamptz,
     password_hash   text,
-    auth_provider   text NOT NULL CHECK (auth_provider IN ('email','google','apple')),
+    auth_provider   text NOT NULL CHECK (auth_provider IN ('email','google','apple')), -- 'apple' is unused since 2026-12-23
     auth_provider_id text,
     mfa_required    boolean NOT NULL DEFAULT false,
     mfa_enrolled_at timestamptz,
@@ -377,6 +377,7 @@ data class Account(
 )
 // passwordHash is intentionally not exposed in the shared model — backend-only.
 
+// APPLE mirrors the Postgres enum and is never offered (ruled out 2026-12-23, BRD §6.1).
 @Serializable
 enum class AuthProvider { EMAIL, GOOGLE, APPLE }
 ```
@@ -3502,7 +3503,7 @@ Consolidated enum reference. Each enum is defined as a Postgres `CREATE TYPE` an
 | Enum | Values | Used By |
 |---|---|---|
 | `user_role` | `client`, `agent`, `admin` | User, AuditEvent, Message |
-| `auth_provider` | `email`, `google`, `apple` | Account |
+| `auth_provider` | `email`, `google`, `apple` (unused since 2026-12-23, kept because Postgres cannot drop an enum value cheaply) | Account |
 | `mfa_kind` | `totp`, `sms`, `backup_codes` | MfaDevice |
 | `auth_event_type` | `login_attempt`, `login_success`, `login_failure`, `password_reset_request`, `password_reset_complete`, `mfa_challenge_issued`, `mfa_challenge_success`, `mfa_challenge_failure`, `account_locked`, `account_unlocked`, `session_revoked` | AuthEvent |
 | `client_status` | `active`, `archived`, `merged_into` | Client |
