@@ -590,7 +590,7 @@ not delete what is already deployed, so step 4 is needed.
 
 ## 6. Hosting on Render
 
-- `render.yaml`: `runtime: go`, `rootDir: webgo`,
+- `render.yaml`: `runtime: go`, `rootDir: web`,
   `buildCommand: go build -trimpath -ldflags "-s -w" -o app ./cmd/server`,
   `startCommand: ./app`, `healthCheckPath: /healthz`, `region: virginia`, `plan: starter`,
   `autoDeploy: false`.
