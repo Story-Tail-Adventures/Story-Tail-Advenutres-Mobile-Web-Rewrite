@@ -155,8 +155,10 @@ func (s *site) analytics(r *http.Request, path string) shell.Analytics {
 
 // today is the business day the public surface works in (the stay dates, a date floor), in
 // the search time zone rather than the server's.
-func (s *site) today() string {
-	today, err := search.TodayISO(search.SearchTimeZone, time.Now())
+func (s *site) today() string { return s.todayAt(time.Now()) }
+
+func (s *site) todayAt(now time.Time) string {
+	today, err := search.TodayISO(search.SearchTimeZone, now)
 	if err != nil {
 		// The zone database is embedded (internal/handlers/public/search), so this cannot
 		// happen in a built binary; a date floor is not worth a 500 if it ever did.

@@ -8,7 +8,6 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/gate"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/page"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/shell"
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 )
 
 // Screen 2.2.1 Client Dashboard / Home (web/app/(client)/dashboard).
@@ -99,7 +98,7 @@ func (a *area) mountDashboard(rt *gate.Router) error {
 		d.Remove("error")
 		d.Keep("header")
 
-		name := a.greetableName(r, v)
+		name := greetableName(v.own())
 		leisure := data.Upcoming != nil && isLeisure(data.Upcoming.TripType)
 		traveling := data.Upcoming != nil && data.Upcoming.Status == StatusInProgress
 
@@ -245,19 +244,8 @@ func keepIf(d *page.Doc, slot string, on bool) {
 
 // greetableName is the name the hero greets, or "there". handle_new_user()'s placeholder
 // 'New' is treated as absent, as it is in the wizard.
-func (a *area) greetableName(r *http.Request, v visitor) string {
-	if a.off {
-		return "there"
-	}
-	row, found, err := supa.MaybeOne[clientNameRow](r.Context(), a.Supa, v.AccessToken, "client",
-		supa.Q().Select("first_name,preferred_name"))
-	if err != nil || !found {
-		return "there"
-	}
-	name := text(row.PreferredName)
-	if name == "" {
-		name = text(row.FirstName)
-	}
+func greetableName(row clientOwnRow) string {
+	name := row.firstName()
 	if name == "" || name == "New" {
 		return "there"
 	}

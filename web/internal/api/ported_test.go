@@ -16,6 +16,8 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 )
 
 // fakeSupabase answers GoTrue's /auth/v1/user for the tokens it knows, and PostgREST's
@@ -263,6 +265,66 @@ func TestCallRunsPortedFunctionsInProcess(t *testing.T) {
 		if strings.Contains(s, "/functions/v1/") {
 			t.Errorf("a ported function went over HTTP: %v", fake.seen)
 		}
+	}
+}
+
+// A page's gate has already asked GoTrue about the visitor's token, so a function it calls in
+// process does not. Everything else still does: no gate, another token, and always the door.
+func TestOnlyACheckedPagesOwnTokenSkipsGoTrue(t *testing.T) {
+	own := session.Own{AccountID: "u-agent", ID: "pu-page", Role: "agent"}
+	page := func(token string, keep bool) context.Context {
+		ctx := session.WithState(context.Background(),
+			session.State{SignedIn: true, User: supa.User{ID: "u-agent"}, AccessToken: token})
+		if keep {
+			session.KeepOwn(ctx, token, own)
+		}
+		return ctx
+	}
+	for _, c := range []struct {
+		name         string
+		ctx          func() context.Context // made when it is used, since it goes stale
+		door         bool
+		token        string
+		gotrue, rows int
+		pu           string
+	}{
+		{"a page, with the row it read", func() context.Context { return page(agentToken, true) }, false, agentToken, 0, 0, "pu-page"},
+		{"a page, with no row", func() context.Context { return page(agentToken, false) }, false, agentToken, 0, 1, "pu-a"},
+		{"no gate", func() context.Context { return context.Background() }, false, agentToken, 1, 1, "pu-a"},
+		{"another token than the page's", func() context.Context { return page(agentToken, true) }, false, travelerToken, 1, 1, "pu-t"},
+		{"the HTTP door", func() context.Context { return page(agentToken, true) }, true, agentToken, 1, 1, "pu-a"},
+	} {
+		fake := newFake()
+		g := portedRegistry(t, fake, &bytes.Buffer{})
+		var got string
+		if c.door {
+			req := httptest.NewRequest("POST", "/functions/v1/agent-trip-notes", strings.NewReader(`{}`)).WithContext(c.ctx())
+			req.Header.Set("Authorization", "Bearer "+c.token)
+			got = serve(g, req).Body.String()
+		} else {
+			got = string(g.Call(c.ctx(), "agent-trip-notes", c.token, Input{Method: "POST", Body: map[string]any{}}).Data)
+		}
+		if !strings.Contains(got, `"pu":"`+c.pu+`"`) {
+			t.Errorf("%s: %s, want %s", c.name, got, c.pu)
+		}
+		gotrue, rows := 0, 0
+		for _, s := range fake.seen {
+			switch s {
+			case "GET /auth/v1/user":
+				gotrue++
+			case "GET /rest/v1/platform_user":
+				rows++
+			}
+		}
+		if gotrue != c.gotrue || rows != c.rows {
+			t.Errorf("%s: GoTrue asked %d times and the row read %d times, want %d and %d", c.name, gotrue, rows, c.gotrue, c.rows)
+		}
+	}
+	// A page signed in with a token GoTrue would refuse is still refused when it calls with
+	// any token but the checked one.
+	g := portedRegistry(t, newFake(), &bytes.Buffer{})
+	if r := g.Call(page(agentToken, true), "agent-trip-notes", "bad", Input{Method: "POST", Body: map[string]any{}}); r.Kind != Unauthenticated {
+		t.Errorf("a bad token beside a good page = %+v", r)
 	}
 }
 

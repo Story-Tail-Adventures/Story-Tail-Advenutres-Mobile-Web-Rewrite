@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"strconv"
+	"sync"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 )
@@ -172,7 +173,7 @@ func (a *area) loadStatusChange(ctx context.Context, token, tripID string) (*Sta
 		return nil, false, err
 	}
 
-	// The next unpaid milestone, read first because the trip's own view wants its due date.
+	// The next unpaid milestone. The trip's own view wants its due date.
 	//
 	// paid AND waived are both excluded. Without the second, 2.2.9 can announce a WAIVED
 	// milestone as the next payment — a figure the traveler does not owe, on the screen they
@@ -181,12 +182,53 @@ func (a *area) loadStatusChange(ctx context.Context, token, tripID string) (*Sta
 	// whenever the agent's ordering and the dates disagree, and a null due_date sorts last
 	// in Postgres, so an undated unpaid milestone would be skipped for a dated one further
 	// out.
-	milestones, err := supa.Select[milestoneRow](ctx, a.Supa, token, "payment_milestone",
-		supa.Q().Select(statusChangeMilestoneColumns).Eq("trip_id", tripID).
-			Neq("status", "paid").Raw("status", "neq.waived").
-			Order("order_index", true).Limit(1))
-	if err != nil {
-		return nil, false, err
+	//
+	// The three reads go together, and any one of them failing is a failure of the page, so
+	// the first stops the others.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		milestones []milestoneRow
+		proposals  []proposalRow
+		itinerary  itineraryRow
+		itFound    bool
+		once       sync.Once
+		failed     error
+	)
+	fail := func(err error) {
+		if err != nil {
+			once.Do(func() { failed = err })
+			cancel()
+		}
+	}
+	together(
+		func() {
+			var err error
+			milestones, err = supa.Select[milestoneRow](ctx, a.Supa, token, "payment_milestone",
+				supa.Q().Select(statusChangeMilestoneColumns).Eq("trip_id", tripID).
+					Neq("status", "paid").Raw("status", "neq.waived").
+					Order("order_index", true).Limit(1))
+			fail(err)
+		},
+		func() {
+			// sent_at IS NOT NULL, because an unsent proposal is a draft Gyasi is still
+			// writing. The seed keeps one deliberately and proposal_self_select lets it
+			// through, so the filter has to be here. Newest version first.
+			var err error
+			proposals, err = supa.Select[proposalRow](ctx, a.Supa, token, "proposal",
+				supa.Q().Select("id,cover_title,version_number,sent_at").Eq("trip_id", tripID).
+					Raw("sent_at", "not.is.null").Order("version_number", false).Limit(1))
+			fail(err)
+		},
+		func() {
+			var err error
+			itinerary, itFound, err = supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
+				supa.Q().Select("id,intro_note,closing_note,published_at").Eq("trip_id", tripID))
+			fail(err)
+		},
+	)
+	if failed != nil {
+		return nil, false, failed
 	}
 	nextDue := ""
 	var next *Milestone
@@ -201,15 +243,6 @@ func (a *area) loadStatusChange(ctx context.Context, token, tripID string) (*Sta
 		NextPayment: next,
 	}
 
-	// sent_at IS NOT NULL, because an unsent proposal is a draft Gyasi is still writing —
-	// the seed keeps one deliberately and proposal_self_select lets it through, so the
-	// filter has to be here. Newest version first.
-	proposals, err := supa.Select[proposalRow](ctx, a.Supa, token, "proposal",
-		supa.Q().Select("id,cover_title,version_number,sent_at").Eq("trip_id", tripID).
-			Raw("sent_at", "not.is.null").Order("version_number", false).Limit(1))
-	if err != nil {
-		return nil, false, err
-	}
 	if len(proposals) > 0 {
 		view.Proposal = &SentProposal{
 			ID: proposals[0].ID, CoverTitle: text(proposals[0].CoverTitle),
@@ -217,11 +250,6 @@ func (a *area) loadStatusChange(ctx context.Context, token, tripID string) (*Sta
 		}
 	}
 
-	itinerary, itFound, err := supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
-		supa.Q().Select("id,intro_note,closing_note,published_at").Eq("trip_id", tripID))
-	if err != nil {
-		return nil, false, err
-	}
 	view.ItineraryReady = itFound && text(itinerary.PublishedAt) != ""
 
 	return view, true, nil

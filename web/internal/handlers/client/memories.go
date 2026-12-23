@@ -99,9 +99,26 @@ func (a *area) mountMemories(rt *gate.Router) error {
 		}
 		d.Text("note", note)
 
-		photos, err := a.loadTripDocuments(r.Context(), v.AccessToken, tripID)
-		if err != nil {
-			a.Log.Warn("client: memories photos read failed", "err", err)
+		// The trip is theirs, so its photos and their reflection are read together.
+		var (
+			photos          []Document
+			photosErr       error
+			reflection      testimonialRow
+			reflected       bool
+			reflectionError error
+		)
+		together(
+			func() { photos, photosErr = a.loadTripDocuments(r.Context(), v, tripID) },
+			func() {
+				reflection, reflected, reflectionError = supa.MaybeOne[testimonialRow](r.Context(), a.Supa, v.AccessToken,
+					"testimonial", supa.Q().Select("id,body,rating,status").Eq("trip_id", tripID))
+			},
+		)
+		if photosErr != nil {
+			a.Log.Warn("client: memories photos read failed", "err", photosErr)
+		}
+		if reflectionError != nil {
+			a.Log.Warn("client: reflection read failed", "err", reflectionError)
 		}
 		var images []Document
 		for _, doc := range photos {
@@ -148,12 +165,7 @@ func (a *area) mountMemories(rt *gate.Router) error {
 		d.URL("again-cta", "href", "/trips/"+tripID+"/messages")
 
 		// The reflection: the form while it is a draft, the thank-you once it is sent.
-		reflection, found, err := supa.MaybeOne[testimonialRow](r.Context(), a.Supa, v.AccessToken,
-			"testimonial", supa.Q().Select("id,body,rating,status").Eq("trip_id", tripID))
-		if err != nil {
-			a.Log.Warn("client: reflection read failed", "err", err)
-		}
-		sent := found && reflection.Status != "draft"
+		sent := reflected && reflection.Status != "draft"
 		if sent {
 			d.Keep("reflection-sent")
 			d.Remove("reflection-form")
@@ -167,7 +179,7 @@ func (a *area) mountMemories(rt *gate.Router) error {
 			d.Keep("reflection-body")
 			d.URL("reflection-form", "action", "/trips/"+tripID+"/memories")
 			id := ""
-			if found {
+			if reflected {
 				id = reflection.ID
 			}
 			d.Attr("reflection-id", "value", id)
@@ -175,7 +187,7 @@ func (a *area) mountMemories(rt *gate.Router) error {
 			// What they typed wins over what is stored: a refused save must not throw away
 			// the words it refused.
 			body := draft
-			if body == "" && found {
+			if body == "" && reflected {
 				body = text(reflection.Body)
 			}
 			d.Text("reflection-text", body)

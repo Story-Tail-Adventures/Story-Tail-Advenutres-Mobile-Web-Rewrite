@@ -17,7 +17,6 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/page"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/shell"
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/web"
 )
@@ -58,11 +57,6 @@ type visit struct {
 	here string
 }
 
-type identityRow struct {
-	DisplayName *string `json:"display_name"`
-	TimeZone    *string `json:"time_zone"`
-}
-
 // begin runs the (agent) layout's checks. done is true when it has already answered (a
 // redirect); the handler returns at once.
 func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
@@ -96,19 +90,10 @@ func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, do
 			web.SeeOther(w, r, to)
 			return v, true
 		}
-		row, found, err := supa.MaybeOne[identityRow](r.Context(), d.Supa, st.AccessToken, "platform_user",
-			supa.Q().Select("display_name,time_zone"))
-		if err != nil {
-			d.Log.Warn("agent identity read failed", "err", err)
-		}
-		if found {
-			if row.DisplayName != nil {
-				v.chrome.Initials = shell.AgentInitials(*row.DisplayName)
-			}
-			if row.TimeZone != nil {
-				v.loc = zone(*row.TimeZone)
-			}
-		}
+		// The status read already brought the name and the zone (a render decision means it
+		// is not nil).
+		v.chrome.Initials = shell.AgentInitials(status.DisplayName)
+		v.loc = zone(status.TimeZone)
 	}
 	v.chrome.Flash = web.TakeFlash(w, r, d.SecureCookies)
 	return v, false

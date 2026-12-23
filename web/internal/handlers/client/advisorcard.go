@@ -161,7 +161,7 @@ func (a *area) loadAdvisorCard(ctx context.Context, token string) *AdvisorCard {
 	}
 	rows, err := supa.RPC[[]advisorCardRow](ctx, a.Supa, token, "client_advisor_card", nil)
 	if err != nil || len(rows) == 0 {
-		if err != nil {
+		if err != nil && ctx.Err() == nil { // a page that gave up on its thread stops this read
 			a.Log.Warn("client: advisor card read failed", "err", err)
 		}
 		return nil

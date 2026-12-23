@@ -8,7 +8,9 @@
 //	OnboardingRedirect  an unfinished wizard goes back to it (and the wizard's own layout
 //	                    is what stops that being a loop)
 //	ClientDecision      an agent goes to their worklist; an admin gets the no-access state
-//	initials            from the traveler's own client row, for the avatar
+//	own client row      for the avatar's initials and the greeting. It starts only after
+//	                    the decision, because an advisor's own read of client is their book,
+//	                    and it runs beside the page's reads
 //
 // THE TRAVELER NEVER WRITES MONEY. Payment milestones are read-only here: the pay link is
 // the advisor's, shown through the https-only setter and labelled with its host so a
@@ -22,7 +24,11 @@
 package client
 
 import (
+	"cmp"
+	"context"
+	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/gate"
@@ -75,13 +81,29 @@ func Mount(rt *gate.Router, d handlers.Deps) error {
 // visitor is the signed-in traveler, and what the shell needs to draw itself.
 type visitor struct {
 	session.State
-	initials string
+	// userID is the platform_user id, for "added by you", and zone is the traveler's own IANA
+	// zone. Both come from the status read. When it failed, userID is empty and zone is the
+	// fallback: a bad or missing zone costs a wrong hour, never a blank thread.
+	userID string
+	zone   string
+	// own waits for the traveler's own client row. It is read at most once per request, and
+	// its zero value answers for a visitor nothing is read for.
+	own func() clientOwnRow
 }
+
+// clientNameColumns are the client columns every page needs.
+const clientNameColumns = "first_name,last_name,preferred_name"
 
 // enter is the (client) layout's gate. ok is false when it has already answered.
 func (a *area) enter(w http.ResponseWriter, r *http.Request) (visitor, bool) {
+	return a.enterReading(w, r, clientNameColumns)
+}
+
+// enterReading is enter for a page that shows more of the traveler's own client row than
+// their name, so the page does not read the row a second time.
+func (a *area) enterReading(w http.ResponseWriter, r *http.Request, clientColumns string) (visitor, bool) {
 	st, _ := session.From(r.Context())
-	v := visitor{State: st}
+	v := visitor{State: st, zone: FallbackTimeZone, own: func() clientOwnRow { return clientOwnRow{} }}
 	if a.off {
 		return v, true
 	}
@@ -101,37 +123,67 @@ func (a *area) enter(w http.ResponseWriter, r *http.Request) (visitor, bool) {
 		a.render(w, r, v, a.noAccess.New(), http.StatusForbidden)
 		return v, false
 	}
-	v.initials = a.initials(r, st)
+	if status != nil {
+		v.userID, v.zone = status.ID, cmp.Or(status.TimeZone, FallbackTimeZone)
+	}
+	v.own = sync.OnceValue(func() clientOwnRow {
+		return a.loadOwnClient(r.Context(), st.AccessToken, clientColumns)
+	})
+	if r.Method == http.MethodGet {
+		// Every GET ends in a page, so the read starts now and runs beside the page's own.
+		// A post reads it only if it draws a page. OnceValue hands a panic to whoever asks
+		// for the row, so this goroutine drops its copy instead of ending the process.
+		go func() {
+			defer func() { _ = recover() }()
+			v.own()
+		}()
+	}
 	return v, true
 }
 
-// clientNameRow is the traveler's own name, for the avatar.
-type clientNameRow struct {
+// clientOwnRow is the traveler's own client row: their name, and what a page asked for on top.
+type clientOwnRow struct {
 	FirstName     *string `json:"first_name"`
 	LastName      *string `json:"last_name"`
 	PreferredName *string `json:"preferred_name"`
+	// EmergencyContact is jsonb with no CHECK on its shape, so it is decoded apart from the
+	// name: an odd one must not cost the page the traveler's initials.
+	EmergencyContact json.RawMessage `json:"emergency_contact"`
 }
 
-func (a *area) initials(r *http.Request, st session.State) string {
-	row, found, err := supa.MaybeOne[clientNameRow](r.Context(), a.Supa, st.AccessToken, "client",
-		supa.Q().Select("first_name,last_name,preferred_name"))
-	if err != nil || !found {
-		if err != nil {
-			a.Log.Warn("client: name read failed", "err", err)
+// loadOwnClient reads the row. A read that failed or found nothing is an empty row: the
+// avatar and the greeting fall back, and the page is not lost over them.
+func (a *area) loadOwnClient(ctx context.Context, token, columns string) clientOwnRow {
+	row, found, err := supa.MaybeOne[clientOwnRow](ctx, a.Supa, token, "client", supa.Q().Select(columns))
+	if err != nil {
+		// A page that answered without waiting (a redirect) ends the request, and this read
+		// with it. That is not a failure worth a line.
+		if ctx.Err() == nil {
+			a.Log.Warn("client: own row read failed", "err", err)
 		}
-		return ""
+		return clientOwnRow{}
 	}
-	first := text(row.PreferredName)
-	if first == "" {
-		first = text(row.FirstName)
+	if !found {
+		return clientOwnRow{}
 	}
-	return shell.InitialsFor(first, text(row.LastName))
+	return row
+}
+
+// firstName is the name they go by: the preferred one, or the first.
+func (r clientOwnRow) firstName() string {
+	return cmp.Or(text(r.PreferredName), text(r.FirstName))
+}
+
+// initials are the avatar's letters.
+func (v visitor) initials() string {
+	row := v.own()
+	return shell.InitialsFor(row.firstName(), text(row.LastName))
 }
 
 // render writes a filled traveler page. None of them is ever cached.
 func (a *area) render(w http.ResponseWriter, r *http.Request, v visitor, d *page.Doc, status int) {
 	shell.FillClient(d, r.URL.Path, shell.Chrome{
-		Initials: v.initials,
+		Initials: v.initials(),
 		Flash:    web.TakeFlash(w, r, a.SecureCookies),
 	})
 	web.Render(w, a.Log, d, status, web.Private)

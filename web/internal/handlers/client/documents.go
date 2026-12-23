@@ -152,23 +152,9 @@ const (
 	libraryEmptyBody    = "Documents you or Gyasi add to a trip show up here too, so you always have one place to look."
 )
 
-// platformUserRow is the caller's own platform_user id, for "added by you". There are two
-// ids in play — auth.users.id and platform_user.id — and document.owner_user_id is the
-// second one.
-type platformUserRow struct {
-	ID       string  `json:"id"`
-	TimeZone *string `json:"time_zone"`
-}
-
-func (a *area) platformUserID(ctx context.Context, token string) string {
-	row, found, err := supa.MaybeOne[platformUserRow](ctx, a.Supa, token, "platform_user",
-		supa.Q().Select("id,time_zone"))
-	if err != nil || !found {
-		return ""
-	}
-	return row.ID
-}
-
+// view is the row as a page shows it. myUserID is the platform_user id, for "added by you":
+// there are two ids in play, auth.users.id and platform_user.id, and document.owner_user_id is
+// the second one.
 func (r documentRow) view(myUserID string) Document {
 	d := Document{
 		ID: r.ID, Kind: r.Kind, Filename: r.Filename, MimeType: r.MimeType,
@@ -182,41 +168,55 @@ func (r documentRow) view(myUserID string) Document {
 }
 
 // loadTripDocuments reads one trip's documents.
-func (a *area) loadTripDocuments(ctx context.Context, token, tripID string) ([]Document, error) {
-	rows, err := supa.Select[documentRow](ctx, a.Supa, token, "document",
+func (a *area) loadTripDocuments(ctx context.Context, v visitor, tripID string) ([]Document, error) {
+	rows, err := supa.Select[documentRow](ctx, a.Supa, v.AccessToken, "document",
 		supa.Q().Select(documentColumns).Eq("trip_id", tripID).Order("created_at", false))
 	if err != nil {
 		return nil, err
 	}
-	me := a.platformUserID(ctx, token)
 	out := make([]Document, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, r.view(me))
+		out = append(out, r.view(v.userID))
 	}
 	return out, nil
 }
 
 // loadAllDocuments reads every document this traveler can see, with the trip each belongs
 // to so the library can name it.
-func (a *area) loadAllDocuments(ctx context.Context, token string) ([]Document, error) {
-	rows, err := supa.Select[documentRow](ctx, a.Supa, token, "document",
-		supa.Q().Select(documentColumns).Order("created_at", false))
+func (a *area) loadAllDocuments(ctx context.Context, v visitor) ([]Document, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		rows      []documentRow
+		err       error
+		trips     []tripRow
+		titlesErr error
+	)
+	together(
+		func() {
+			rows, err = supa.Select[documentRow](ctx, a.Supa, v.AccessToken, "document",
+				supa.Q().Select(documentColumns).Order("created_at", false))
+			if err != nil {
+				cancel() // no rows to put a title on
+			}
+		},
+		func() {
+			trips, titlesErr = supa.Select[tripRow](ctx, a.Supa, v.AccessToken, "trip", supa.Q().Select("id,title"))
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
-	me := a.platformUserID(ctx, token)
+	if titlesErr != nil {
+		a.Log.Warn("client: trip titles read failed", "err", titlesErr)
+	}
 	titles := map[string]string{}
-	if trips, err := supa.Select[tripRow](ctx, a.Supa, token, "trip",
-		supa.Q().Select("id,title")); err != nil {
-		a.Log.Warn("client: trip titles read failed", "err", err)
-	} else {
-		for _, t := range trips {
-			titles[t.ID] = t.Title
-		}
+	for _, t := range trips {
+		titles[t.ID] = t.Title
 	}
 	out := make([]Document, 0, len(rows))
 	for _, r := range rows {
-		d := r.view(me)
+		d := r.view(v.userID)
 		d.TripTitle = titles[d.TripID]
 		out = append(out, d)
 	}
@@ -334,8 +334,17 @@ func (a *area) mountDocuments(rt *gate.Router) error {
 			return
 		}
 		tripID := r.PathValue("tripId")
-		title := a.tripTitle(r.Context(), v.AccessToken, tripID)
-		docs, err := a.loadTripDocuments(r.Context(), v.AccessToken, tripID)
+		// The title is a heading and decides nothing: somebody else's trip has no title and no
+		// documents, and the page has always read both.
+		var (
+			title string
+			docs  []Document
+			err   error
+		)
+		together(
+			func() { title = a.tripTitle(r.Context(), v.AccessToken, tripID) },
+			func() { docs, err = a.loadTripDocuments(r.Context(), v, tripID) },
+		)
 		show(w, r, v, false, title, tripID, docs, err)
 	}))
 
@@ -344,7 +353,7 @@ func (a *area) mountDocuments(rt *gate.Router) error {
 		if !ok {
 			return
 		}
-		docs, err := a.loadAllDocuments(r.Context(), v.AccessToken)
+		docs, err := a.loadAllDocuments(r.Context(), v)
 		show(w, r, v, true, "", "", docs, err)
 	}))
 

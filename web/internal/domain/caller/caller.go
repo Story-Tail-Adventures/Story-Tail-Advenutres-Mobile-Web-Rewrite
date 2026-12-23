@@ -7,6 +7,7 @@
 package caller
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -29,6 +30,10 @@ type Context struct {
 	Role           string
 	AgentID        *string
 	ClientID       *string
+	// AgentStatus is public.agent.status for AgentID, read with the caller's own row on the
+	// service role in this same request. Empty means nobody has read it yet, never "fine":
+	// guard.RequireAgentID then reads it.
+	AgentStatus string
 	// AAL is "aal1" (password only) or "aal2" (a second factor was verified).
 	AAL string
 	// SecondFactorAt is when a SECOND factor was last verified, from the token's amr
@@ -37,6 +42,41 @@ type Context struct {
 	// IP and UserAgent go onto audit_event rows. Nil when the request had none.
 	IP        *string
 	UserAgent *string
+}
+
+// Locked reads account.locked_at from the embedded resource, which PostgREST returns as an
+// object (or, for a to-many shape, an array of one).
+//
+// FAIL CLOSED: only a locked_at that is there and null means "not locked". Every platform_user
+// has an account, so any other shape is a reply we do not understand, and it reads as on hold.
+func Locked(raw json.RawMessage) bool {
+	var one map[string]json.RawMessage
+	if json.Unmarshal(raw, &one) != nil {
+		var many []map[string]json.RawMessage
+		if json.Unmarshal(raw, &many) != nil || len(many) != 1 {
+			return true
+		}
+		one = many[0]
+	}
+	v, ok := one["locked_at"]
+	return !ok || string(v) != "null"
+}
+
+// AgentStatus reads agent.status from the embedded resource (an object, or an array of one).
+// Any other shape is "", which means not known: the caller of this must read the row itself.
+func AgentStatus(raw json.RawMessage) string {
+	type row struct {
+		Status string `json:"status"`
+	}
+	var one row
+	if json.Unmarshal(raw, &one) == nil {
+		return one.Status
+	}
+	var many []row
+	if json.Unmarshal(raw, &many) == nil && len(many) == 1 {
+		return many[0].Status
+	}
+	return ""
 }
 
 // RequireRole is requireRole: 403 unless the caller holds one of the roles.

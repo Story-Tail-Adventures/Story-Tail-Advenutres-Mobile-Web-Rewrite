@@ -26,6 +26,8 @@ type TripThreadView struct {
 	// TimeZone is the traveler's own IANA zone, for grouping and formatting the timestamps.
 	TimeZone string
 	Messages []ThreadMessage
+	// Advisor is who they are talking to, or nil for the fixed words.
+	Advisor *AdvisorCard
 }
 
 type messageRow struct {
@@ -48,17 +50,41 @@ type attachmentRow struct {
 }
 
 const attachmentColumns = "message_id,document:document_id(id,owner_user_id,trip_id,kind," +
-	"filename,mime_type,size_bytes,created_at)"
+	"filename,mime_type,size_bytes,created_at),message!inner(conversation_id)"
+
+const attachmentThreadColumn = "message.conversation_id"
 
 // loadThreadMessages reads every readable message on one conversation, with its attachments.
 //
 // It takes a CONVERSATION id rather than a trip, because §2.6.2 addresses threads that may
 // have no trip at all and duplicating this read for them would mean two places to forget the
 // attachment behaviour above.
-func (a *area) loadThreadMessages(ctx context.Context, token, conversationID string) ([]ThreadMessage, error) {
-	rows, err := supa.Select[messageRow](ctx, a.Supa, token, "message",
-		supa.Q().Select("id,sender_role,body,created_at,is_auto_reply").
-			Eq("conversation_id", conversationID).Order("created_at", true))
+//
+// The attachments are found by the conversation, through the message each hangs off, so the
+// two reads go together. message_attachment's own policy still decides which come back.
+func (a *area) loadThreadMessages(ctx context.Context, v visitor, conversationID string) ([]ThreadMessage, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		rows           []messageRow
+		err            error
+		attachments    []attachmentRow
+		attachmentsErr error
+	)
+	together(
+		func() {
+			rows, err = supa.Select[messageRow](ctx, a.Supa, v.AccessToken, "message",
+				supa.Q().Select("id,sender_role,body,created_at,is_auto_reply").
+					Eq("conversation_id", conversationID).Order("created_at", true))
+			if err != nil {
+				cancel() // no bubbles to hang a chip on
+			}
+		},
+		func() {
+			attachments, attachmentsErr = supa.Select[attachmentRow](ctx, a.Supa, v.AccessToken, "message_attachment",
+				supa.Q().Select(attachmentColumns).Eq(attachmentThreadColumn, conversationID))
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -66,26 +92,17 @@ func (a *area) loadThreadMessages(ctx context.Context, token, conversationID str
 		return nil, nil
 	}
 
-	me := a.platformUserID(ctx, token)
-	ids := make([]string, len(rows))
-	for i, r := range rows {
-		ids[i] = r.ID
-	}
-
-	// One query for the whole thread rather than one per message.
 	byMessage := map[string][]Document{}
-	attachments, err := supa.Select[attachmentRow](ctx, a.Supa, token, "message_attachment",
-		supa.Q().Select(attachmentColumns).In("message_id", ids...))
-	if err != nil {
+	if attachmentsErr != nil {
 		// The bubbles are worth more than the chips under them, and this read failing is not
 		// a reason to show the traveler an error page instead of their conversation.
-		a.Log.Warn("client: thread attachments read failed", "err", err)
+		a.Log.Warn("client: thread attachments read failed", "err", attachmentsErr)
 	} else {
 		for _, row := range attachments {
 			if row.Document == nil {
 				continue
 			}
-			byMessage[row.MessageID] = append(byMessage[row.MessageID], row.Document.view(me))
+			byMessage[row.MessageID] = append(byMessage[row.MessageID], row.Document.view(v.userID))
 		}
 	}
 
@@ -101,7 +118,10 @@ func (a *area) loadThreadMessages(ctx context.Context, token, conversationID str
 
 // loadTripThread reads 2.2.7. A missing trip is reported as not found; everything else that
 // fails is reported as an error, so a failed read never renders as an empty conversation.
-func (a *area) loadTripThread(ctx context.Context, token, tripID string) (*TripThreadView, bool, error) {
+//
+// The trip comes first, because it decides whether there is a thread to show at all.
+func (a *area) loadTripThread(ctx context.Context, v visitor, tripID string) (*TripThreadView, bool, error) {
+	token := v.AccessToken
 	trip, found, err := supa.MaybeOne[tripTitleRow](ctx, a.Supa, token, "trip",
 		supa.Q().Select("id,title").Eq("id", tripID))
 	if err != nil {
@@ -111,42 +131,45 @@ func (a *area) loadTripThread(ctx context.Context, token, tripID string) (*TripT
 		return nil, false, nil
 	}
 
-	view := &TripThreadView{TripID: trip.ID, TripTitle: trip.Title, TimeZone: a.travelerZone(ctx, token)}
+	view := &TripThreadView{TripID: trip.ID, TripTitle: trip.Title, TimeZone: v.zone}
 
-	conversations, err := supa.Select[conversationRow](ctx, a.Supa, token, "conversation",
-		supa.Q().Select("id,client_unread_count").Eq("trip_id", tripID).Limit(1))
-	if err != nil {
-		return nil, false, err
-	}
-	if len(conversations) == 0 {
-		// No conversation yet: the empty thread, not an error.
-		return view, true, nil
-	}
-
-	view.ConversationID = conversations[0].ID
-	if n := conversations[0].ClientUnreadCount; n != nil {
-		view.UnreadCount = *n
-	}
-	view.Messages, err = a.loadThreadMessages(ctx, token, view.ConversationID)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	together(
+		func() { view.Advisor = a.loadAdvisorCard(ctx, token) },
+		func() {
+			if err = a.loadTripMessages(ctx, v, view); err != nil {
+				cancel() // no thread to put an advisor on
+			}
+		},
+	)
 	if err != nil {
 		return nil, false, err
 	}
 	return view, true, nil
 }
 
+// loadTripMessages finds the trip's conversation and reads its messages into view.
+func (a *area) loadTripMessages(ctx context.Context, v visitor, view *TripThreadView) error {
+	conversations, err := supa.Select[conversationRow](ctx, a.Supa, v.AccessToken, "conversation",
+		supa.Q().Select("id,client_unread_count").Eq("trip_id", view.TripID).Limit(1))
+	if err != nil {
+		return err
+	}
+	if len(conversations) == 0 {
+		// No conversation yet: the empty thread, not an error.
+		return nil
+	}
+	view.ConversationID = conversations[0].ID
+	if n := conversations[0].ClientUnreadCount; n != nil {
+		view.UnreadCount = *n
+	}
+	view.Messages, err = a.loadThreadMessages(ctx, v, view.ConversationID)
+	return err
+}
+
 // tripTitleRow is the trip, named.
 type tripTitleRow struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-}
-
-// travelerZone is platform_user.time_zone, or "" for the UTC fallback. A bad or missing zone
-// costs a wrong hour, never a blank thread.
-func (a *area) travelerZone(ctx context.Context, token string) string {
-	row, found, err := supa.MaybeOne[platformUserRow](ctx, a.Supa, token, "platform_user",
-		supa.Q().Select("id,time_zone"))
-	if err != nil || !found || row.TimeZone == nil {
-		return FallbackTimeZone
-	}
-	return *row.TimeZone
 }

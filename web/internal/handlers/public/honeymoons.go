@@ -32,7 +32,7 @@ var honeymoonsSpec = page.Spec{
 
 func (s *site) honeymoons(tmpl *page.Template) http.HandlerFunc {
 	const topic = content.Honeymoons
-	return func(w http.ResponseWriter, r *http.Request) {
+	return s.keep(honeymoonsPath, func(r *http.Request) *page.Doc {
 		trips := search.TripsForTopic(s.cat.Trips, topic)
 
 		d := tmpl.New()
@@ -67,6 +67,6 @@ func (s *site) honeymoons(tmpl *page.Template) http.HandlerFunc {
 		d.Text("closing-body", "Tell me the date, your two priorities (rest? adventure? privacy?), and a budget range. I'll send three honest options "+s.cat.Claim("replyWithin48h")+".")
 		fillClosingCta(d, "honeymoon", quote, message)
 		fillStickyCta(d, quote, message)
-		s.render(w, d)
-	}
+		return d
+	})
 }

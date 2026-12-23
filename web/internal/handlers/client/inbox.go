@@ -256,6 +256,8 @@ type ConversationThreadView struct {
 	UnreadCount int
 	TimeZone    string
 	Messages    []ThreadMessage
+	// Advisor is who they are talking to, or nil for the fixed words.
+	Advisor *AdvisorCard
 }
 
 type conversationHeadRow struct {
@@ -275,7 +277,10 @@ type conversationHeadRow struct {
 //
 // No row, not yours, and archived are ONE answer: conversation_self_select makes all three
 // invisible, so none of them can be told apart and none of them should be.
-func (a *area) loadConversationThread(ctx context.Context, token, conversationID string) (*ConversationThreadView, bool, error) {
+//
+// So that row comes first, on its own, and the messages are read only once it is there.
+func (a *area) loadConversationThread(ctx context.Context, v visitor, conversationID string) (*ConversationThreadView, bool, error) {
+	token := v.AccessToken
 	row, found, err := supa.MaybeOne[conversationHeadRow](ctx, a.Supa, token, "conversation",
 		supa.Q().Select("id,subject,trip_id,client_unread_count,trip:trip_id(title)").
 			Eq("id", conversationID))
@@ -294,12 +299,21 @@ func (a *area) loadConversationThread(ctx context.Context, token, conversationID
 		ConversationID: row.ID,
 		Title:          InboxTitle(text(row.Subject), tripTitle),
 		TripID:         text(row.TripID),
-		TimeZone:       a.travelerZone(ctx, token),
+		TimeZone:       v.zone,
 	}
 	if row.ClientUnreadCount != nil {
 		view.UnreadCount = *row.ClientUnreadCount
 	}
-	view.Messages, err = a.loadThreadMessages(ctx, token, row.ID)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	together(
+		func() { view.Advisor = a.loadAdvisorCard(ctx, token) },
+		func() {
+			if view.Messages, err = a.loadThreadMessages(ctx, v, row.ID); err != nil {
+				cancel() // no thread to put an advisor on
+			}
+		},
+	)
 	if err != nil {
 		return nil, false, err
 	}

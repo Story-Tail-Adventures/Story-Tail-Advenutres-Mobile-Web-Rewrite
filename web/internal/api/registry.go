@@ -105,6 +105,8 @@ type Config struct {
 	// Getenv reads the integration secrets the ported functions need at request time
 	// (EMAIL_*, VAPID_*, FCM_*, TRACK_CRUISES_*, ALLOWED_ORIGIN, ...). Nil means os.Getenv.
 	Getenv func(string) string
+	// Transport carries every call to Supabase. Nil means http.DefaultTransport.
+	Transport http.RoundTripper
 }
 
 // Gate is what must be true before a ported function's code runs.
@@ -168,7 +170,7 @@ func New(c Config, hc *http.Client, log *slog.Logger) *Registry {
 
 func newRegistry(c Config, hc *http.Client, log *slog.Logger, table map[string]port) *Registry {
 	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
+		hc = &http.Client{Timeout: 60 * time.Second, Transport: c.Transport}
 	}
 	hc.CheckRedirect = noRedirects
 	known := make(map[string]bool, len(Functions))
@@ -197,8 +199,8 @@ func newRegistry(c Config, hc *http.Client, log *slog.Logger, table map[string]p
 		getenv = os.Getenv
 	}
 	g.deps = &edge.Deps{
-		DB:            service.New(g.supabaseURL, c.ServiceRoleKey, nil),
-		Auth:          supa.New(g.supabaseURL, c.AnonKey, nil),
+		DB:            service.New(g.supabaseURL, c.ServiceRoleKey, &http.Client{Timeout: service.Timeout, Transport: c.Transport}),
+		Auth:          supa.New(g.supabaseURL, c.AnonKey, &http.Client{Timeout: supa.Timeout, Transport: c.Transport}),
 		Log:           log,
 		Now:           time.Now,
 		Env:           getenv,
@@ -497,7 +499,11 @@ func (g *Registry) serveLocal(w http.ResponseWriter, r *http.Request, name strin
 	rec := &statusWriter{ResponseWriter: w}
 	switch p.gate {
 	case GateUser:
-		verified, err := edge.Verify(g.deps, r)
+		verify := edge.Verify
+		if inProcess {
+			verify = edge.VerifyInProcess
+		}
+		verified, err := verify(g.deps, r)
 		if err != nil {
 			edge.WriteProblem(rec, g.log, name, g.deps.AllowedOrigin, err)
 			break

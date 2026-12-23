@@ -253,7 +253,7 @@ func zodURL(value string, n int) (string, bool) {
 	if !canParseURL(trimmed) {
 		return "", false
 	}
-	out := strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(trimmed)
+	out := noTabsOrNewlines.Replace(trimmed)
 	return out, utf8.RuneCountInString(out) <= n
 }
 

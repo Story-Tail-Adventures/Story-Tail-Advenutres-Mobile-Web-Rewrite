@@ -27,11 +27,14 @@ type Client struct {
 	http    *http.Client
 }
 
+// Timeout is how long one call to Supabase may take.
+const Timeout = 15 * time.Second
+
 // New returns a client for the project at baseURL (SUPABASE_URL). A nil hc gets a client with
 // a timeout; never pass http.DefaultClient, which has none.
 func New(baseURL, anonKey string, hc *http.Client) *Client {
 	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+		hc = &http.Client{Timeout: Timeout}
 	}
 	// Never follow a redirect: it would copy the apikey and the visitor's bearer token to
 	// whatever host the Location names.
