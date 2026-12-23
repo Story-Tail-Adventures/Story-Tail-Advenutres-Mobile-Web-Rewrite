@@ -86,6 +86,12 @@ supabase db reset
 supabase gen types typescript --local > ../web/types/supabase.ts
 ```
 
+**New functions, tables and sequences start closed** to `anon` and `authenticated` (migration
+`20261222175234`). Grant what you mean to open, and add a function `authenticated` may run to the
+list in `tests/public_schema_closed_by_default.sql`. A SQL suite that calls its own `pg_temp`
+helpers as an API role needs this line right after `BEGIN;`, which rolls back with the suite:
+`ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;`
+
 ## The API is in Go, not here
 
 There are no Edge Functions in this repo any more. A new endpoint is a Go package under
@@ -197,6 +203,10 @@ select vault.create_secret('<local service-role key from `supabase status`>',
   'cruise_sync_service_role_key');
 ```
 
+**No other `http://` address works.** Every tick gets its secret from `cron_bearer_for()`, which
+raises unless the address starts with `https://` or is exactly `http://kong:8000/...`. The cron run
+then shows as failed and nothing is sent.
+
 **Verifying the chain without waiting for Monday, and without spending quota.** Fire the
 tick by hand exactly as `pg_cron` will. Disable every scope first and the run costs zero
 provider requests while still exercising the whole path — tick → `pg_net` → gateway →
@@ -239,6 +249,9 @@ the statement ran), the 401 sat unread in `net._http_response` until pg_net prun
 `cruise_sync_run` had zero rows — which is also exactly what a project that has never
 synced looks like. Three layers, all reporting success. The watchdog raises instead, because
 a red cron job is the only alerting channel this system has.
+
+`cron.job_run_details` keeps 14 days. The daily job `cron-run-log-purge` (06:40 UTC) removes older
+rows, so look at a failed run within two weeks.
 
 To see it work, give the Vault a JWT-shaped key that is not this project's, run the tick,
 wait a few seconds and call the watchdog. The tick will dispatch happily; the watchdog will
