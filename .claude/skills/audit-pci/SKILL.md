@@ -13,13 +13,14 @@ vendor. Clients pay each supplier through a pay link on the payment milestone: t
 page, or a Travefy invoice that carries supplier cost only.
 
 With no card channel, there is nothing in the app to assess today (our reading; confirm with the
-card processor). One card field would change that. How a card would be taken points to a form:
+acquirer or the card brands). One card field would change that. How a card would be taken points
+to a form:
 
 | How a card would be taken | Form it points to | Where that comes from |
 |---|---|---|
 | Redirect to a processor's page, or the processor's own iframe | SAQ A | PCI SSC FAQs 1291 and 1292 |
 | A form our page builds with script, or posts straight to the processor | SAQ A-EP | PCI SSC FAQs 1291 to 1293 |
-| Card numbers touch our own systems, a vault of our own included | SAQ D | Our reading; confirm with the card processor |
+| Card numbers touch our own systems, a vault of our own included | SAQ D | Our reading; confirm with the acquirer or the card brands |
 
 What the FAQs do say about that last row: a merchant that stores, processes or transmits card
 numbers on its own systems cannot use SAQ A, and every form except SAQ D is for less complex
@@ -103,15 +104,17 @@ does not, the path moved: fix this skill, because a check that reads nothing is 
    `api/fn/emailinbox` (one) and `AgentNotifications.kt` (two). A new way out for message text
    needs one too.
 
-   The stored message has its own rule (owner's ruling, 2026-12-22): a message that holds a card
-   number is refused with a kind note, and numbers already stored are masked. Confirm the message
-   send path rejects a card-shaped body and that `message.body` carries a database CHECK. If either
-   is missing on the branch you are auditing, that is a finding.
+   Then check the stored message. Do not assume any of this is built. Look for each part on the
+   branch you are auditing, and if one is missing, report it as a finding:
+   - The send path refuses a message that holds a card number (first command).
+   - The `message` table has a CHECK on `body` that does the same (second command).
+   - A migration masks card numbers in messages that were stored earlier. Look for it by eye.
    ```bash
    grep -rnE "carddigits\.|HasCardNumber" --include="*.go" web/internal/api/fn/tripmessage
    grep -rnE "text_has_card_digits\(.*body" supabase/migrations
    ```
-   The second one matches lead messages too. Look for a CHECK on the `message` table.
+   No output from the first command means that part is missing. The second one matches lead
+   messages too, and those do not count here. Only a CHECK on the `message` table does.
 
 6. **Pay links stay safe.**
    ```bash
