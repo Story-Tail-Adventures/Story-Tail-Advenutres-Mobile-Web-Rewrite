@@ -71,7 +71,6 @@ fun LoginScreen(
     onForgotPassword: () -> Unit,
     onCreateAccount: () -> Unit,
     googleEnabled: Boolean = false,
-    appleEnabled: Boolean = false,
 ) {
     val focusManager = LocalFocusManager.current
 
@@ -134,13 +133,6 @@ fun LoginScreen(
                 shape = PillShape,
                 modifier = Modifier.fillMaxWidth().heightIn(min = TapTarget),
             ) { Text("Continue with Google") }
-
-            OutlinedButton(
-                onClick = { /* 2.1.8 — wired when the Apple Service ID exists */ },
-                enabled = appleEnabled,
-                shape = PillShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = TapTarget),
-            ) { Text("Continue with Apple") }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

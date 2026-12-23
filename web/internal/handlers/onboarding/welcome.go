@@ -104,8 +104,7 @@ type clientNameRow struct {
 // greetableFirstName is the name to greet them by, or "".
 //
 // handle_new_user() falls back to the literal 'New' when a sign-up carried no name at all —
-// a social provider that sends none, which Apple does on every authorization after the
-// first. Greeting somebody as "New" is worse than greeting them as nobody in particular, so
+// a social provider that sends none, for instance. Greeting somebody as "New" is worse than greeting them as nobody in particular, so
 // the placeholder is treated as absent. preferred_name wins: if a traveler has told Gyasi
 // they go by something, this is the screen that should use it.
 func (a *area) greetableFirstName(r *http.Request, st session.State) string {

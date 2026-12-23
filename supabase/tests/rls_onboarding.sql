@@ -279,7 +279,7 @@ RETURNS text LANGUAGE sql AS $$
     SELECT c.first_name || ' ' || c.last_name FROM public.client c WHERE c.email = p_email;
 $$;
 
--- Google, and Apple's first authorization: the standard OIDC claims.
+-- Google: the standard OIDC claims.
 SELECT pg_temp.oauth_signup('0195a2c0-1a00-7000-8000-0000000000f1', 'google@example.com',
     '{"sub":"1","name":"Wren Abasi","given_name":"Wren","family_name":"Abasi"}'::jsonb, 'google');
 SELECT pg_temp.assert(
@@ -300,15 +300,15 @@ SELECT pg_temp.assert(
     pg_temp.name_of('mono@example.com') = 'Prince Traveler',
     'a one-word name keeps the placeholder surname rather than repeating itself');
 
--- Apple on a REPEAT authorization sends no name claims at all, so the placeholder has to
--- stay reachable however good the branches above it are.
-SELECT pg_temp.oauth_signup('0195a2c0-1a00-7000-8000-0000000000f2', 'apple@example.com',
-    '{"sub":"2","email":"apple@example.com"}'::jsonb, 'apple');
+-- A provider can send no name claims at all, so the placeholder has to stay reachable
+-- however good the branches above it are.
+SELECT pg_temp.oauth_signup('0195a2c0-1a00-7000-8000-0000000000f2', 'noclaims@example.com',
+    '{"sub":"2","email":"noclaims@example.com"}'::jsonb, 'google');
 SELECT pg_temp.assert(
-    pg_temp.name_of('apple@example.com') = 'New Traveler',
+    pg_temp.name_of('noclaims@example.com') = 'New Traveler',
     'with no name claims at all the placeholder still applies');
 SELECT pg_temp.assert(
-    (SELECT auth_provider FROM public.account WHERE email = 'apple@example.com')::text = 'apple',
+    (SELECT auth_provider FROM public.account WHERE email = 'noclaims@example.com')::text = 'google',
     'the provider is recorded on the account');
 
 -- Our own sign-up form is unaffected by any of it.

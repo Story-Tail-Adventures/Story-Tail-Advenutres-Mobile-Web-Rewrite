@@ -22,8 +22,8 @@ class AccountCopyTest {
 
     @Test
     fun `initials drop the placeholders handle_new_user writes`() {
-        // `New Traveler` is what the trigger stores for a sign-up that carried no name — an
-        // Apple authorization after the first, for instance. "NT" looks like a real person's
+        // `New Traveler` is what the trigger stores for a sign-up that carried no name, from
+        // a social provider that sends none for instance. "NT" looks like a real person's
         // monogram and is nobody's.
         assertEquals("", initialsFor("New", "Traveler"))
         assertEquals(INITIALS_FALLBACK, "ST")
@@ -77,12 +77,19 @@ class AccountCopyTest {
     }
 
     @Test
-    fun `the no-password sentence names the two providers we have`() {
+    fun `the no-password sentence names Google and nothing we do not offer`() {
         assertTrue(noPasswordBody("google").startsWith("You sign in with Google,"))
-        assertTrue(noPasswordBody("apple").startsWith("You sign in with Apple,"))
-        // Anything else is echoed rather than guessed at — `auth_provider` is an enum, so
-        // this can only be reached if the enum grows before this function does.
-        assertTrue(noPasswordBody("okta").startsWith("You sign in with okta,"))
+        // `auth_provider` keeps an unused `apple` value. A stored one still reads as a sentence.
+        assertTrue(noPasswordBody("apple").startsWith("You sign in with another account,"))
+        assertTrue(noPasswordBody("okta").startsWith("You sign in with another account,"))
+    }
+
+    @Test
+    fun `the connected note points at a row only when there is one`() {
+        assertEquals(ConnectedMessages.EMAIL_ACCOUNT_NOTE, connectedAccountNote("email"))
+        assertEquals(ConnectedMessages.OAUTH_ACCOUNT_NOTE, connectedAccountNote("google"))
+        // A stored provider we do not offer has no row, so "the provider above" would be false.
+        assertEquals(noPasswordBody("apple"), connectedAccountNote("apple"))
     }
 
     @Test
@@ -108,12 +115,10 @@ class AccountCopyTest {
     }
 
     @Test
-    fun `the providers are exactly the two the enum allows`() {
-        // `auth_provider` is ENUM ('email','google','apple'). 2.5.8 derives its rows from
-        // this list rather than typing them out, so a third provider is a schema change.
-        assertEquals(listOf(OAuthProvider.GOOGLE, OAuthProvider.APPLE), OAUTH_PROVIDERS)
+    fun `Google is the only provider we offer`() {
+        // 2.5.8 derives its rows from this list. Sign in with Apple was ruled out 2026-12-23.
+        assertEquals(listOf(OAuthProvider.GOOGLE), OAUTH_PROVIDERS)
         assertEquals("google", OAuthProvider.GOOGLE.columnValue)
-        assertEquals("apple", OAuthProvider.APPLE.columnValue)
         assertEquals(OAUTH_PROVIDERS.toSet(), PROVIDER_LABEL.keys)
     }
 }

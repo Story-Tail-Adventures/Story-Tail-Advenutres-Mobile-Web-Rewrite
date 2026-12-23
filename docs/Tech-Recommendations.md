@@ -180,7 +180,7 @@ Use Supabase as the BaaS *and* the backend platform — including Supabase Edge 
 | Story-Tail concern | Supabase service |
 |---|---|
 | Primary database | Supabase Postgres (HA, encrypted at rest, daily backups) |
-| Authentication | Supabase Auth — signin/signup, MFA (TOTP and SMS), magic links, social (Google, Apple), password reset |
+| Authentication | Supabase Auth — signin/signup, MFA (TOTP and SMS), magic links, social (Google only; Sign in with Apple ruled out 2026-12-23), password reset |
 | File storage | Supabase Storage (replaces S3/R2 recommendation for documents) |
 | Real-time (Section 2.6 Messaging) | Supabase Realtime (Postgres logical replication → WebSocket) |
 | Application backend | Supabase Edge Functions (Deno + TypeScript) for ~~Stripe API calls~~ (none since 2026-10-16), travel API integrations, audit middleware, webhook handlers, complex business logic |

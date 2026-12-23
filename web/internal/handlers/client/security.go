@@ -57,14 +57,12 @@ var SecurityCopy = struct {
 		"turn on two-factor, and tell Gyasi. He would rather hear about it early.",
 }
 
-// NoPasswordBody is SECURITY.noPasswordBody.
+// NoPasswordBody is SECURITY.noPasswordBody. A provider the app does not offer is not named:
+// auth_provider keeps an unused "apple" value (Data-Model §5.1).
 func NoPasswordBody(provider string) string {
-	name := provider
-	switch provider {
-	case "google":
+	name := "another account"
+	if provider == "google" {
 		name = "Google"
-	case "apple":
-		name = "Apple"
 	}
 	return "You sign in with " + name + ", so there is no password here to change. Manage " +
 		"it in that account."

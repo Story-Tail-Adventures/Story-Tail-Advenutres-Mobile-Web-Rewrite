@@ -48,7 +48,6 @@ private object RegisterCopy {
     const val TITLE = "Create your account"
     const val SUB = "60 seconds. No planning fees, ever."
     const val GOOGLE = "Sign up with Google"
-    const val APPLE = "Sign up with Apple"
     const val SOCIAL_DISABLED = "Social sign-up isn't switched on yet — use your email below."
     const val DIVIDER = "OR EMAIL"
     const val FIRST_NAME = "First name"
@@ -76,7 +75,6 @@ fun RegisterScreen(
     onSubmit: () -> Unit,
     onSignIn: () -> Unit,
     googleEnabled: Boolean = false,
-    appleEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     AuthScaffold(
@@ -123,13 +121,7 @@ fun RegisterScreen(
             shape = PillShape,
             modifier = Modifier.fillMaxWidth().heightIn(min = AuthTapTarget),
         ) { Text(RegisterCopy.GOOGLE) }
-        OutlinedButton(
-            onClick = {},
-            enabled = appleEnabled,
-            shape = PillShape,
-            modifier = Modifier.fillMaxWidth().heightIn(min = AuthTapTarget),
-        ) { Text(RegisterCopy.APPLE) }
-        if (!googleEnabled && !appleEnabled) {
+        if (!googleEnabled) {
             Text(
                 text = RegisterCopy.SOCIAL_DISABLED,
                 style = MaterialTheme.typography.bodySmall,

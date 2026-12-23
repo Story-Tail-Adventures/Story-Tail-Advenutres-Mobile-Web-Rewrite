@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.storytail.adventures.api.AuthProviderState
 import com.storytail.adventures.domain.account.ConnectedMessages
+import com.storytail.adventures.domain.account.connectedAccountNote
 import com.storytail.adventures.domain.auth.OAUTH_PROVIDERS
 import com.storytail.adventures.domain.auth.PROVIDER_LABEL
 import com.storytail.adventures.domain.auth.columnValue
@@ -33,11 +34,10 @@ import com.storytail.adventures.ui.theme.PillShape
  *
  * READ-ONLY today. The state reads; neither action has a safe path.
  *
- * GOOGLE AND APPLE ONLY, and the Screen Inventory is already correct on this — it is the
- * ARTBOARD that adds a Facebook row marked "Not connected · available" (departure 3).
- * `auth_provider` is ENUM ('email','google','apple'), so a third provider is a schema change
- * rather than a config one, and the list is derived from [OAUTH_PROVIDERS] rather than typed
- * out here. A provider we do not have, described as available, reads as one click away.
+ * GOOGLE ONLY (Screen Inventory 2.5.8). The ARTBOARD adds a Facebook row marked
+ * "Not connected · available" (departure 3) and an Apple one, which was ruled out 2026-12-23.
+ * The list is derived from [OAUTH_PROVIDERS] rather than typed out here. A provider we do not
+ * have, described as available, reads as one click away.
  *
  * WHY UNLINK IS DISABLED — and it must stay disabled until an Edge Function exists. Unlinking
  * the last identity on an account with no password is a PERMANENT LOCKOUT: there would be no
@@ -120,8 +120,7 @@ fun ConnectedAccountsScreen(
                 Spacer(Modifier.height(14.dp))
                 if (signedUpWith != null) {
                     Text(
-                        if (signedUpWith == "email") ConnectedMessages.EMAIL_ACCOUNT_NOTE
-                        else ConnectedMessages.OAUTH_ACCOUNT_NOTE,
+                        connectedAccountNote(signedUpWith),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )

@@ -169,9 +169,10 @@ func TestEmailRefusal(t *testing.T) {
 		{"reset, locked", signinemail.Reset, signIn(func(s *snapshot) { s.LockedAt = str("2026-11-07T11:00:00+00:00") }), "Their account is locked. Unlock it first."},
 		{"magic, banned only", signinemail.MagicLink, signIn(func(s *snapshot) { s.BannedUntil = str("2126-10-14T12:00:00.123456+00:00") }), "Their account is locked. Unlock it first."},
 		{"magic, ban expired", signinemail.MagicLink, signIn(func(s *snapshot) { s.BannedUntil = str("2026-11-07T11:59:59+00:00") }), ""},
-		{"reset, google only", signinemail.Reset, signIn(func(s *snapshot) { s.HasPassword, s.Providers = false, []string{"google"} }), "They sign in with Google or Apple, so there's no password to reset."},
+		{"reset, google only", signinemail.Reset, signIn(func(s *snapshot) { s.HasPassword, s.Providers = false, []string{"google"} }), "They sign in with Google, so there's no password to reset."},
+		{"reset, a provider we do not offer", signinemail.Reset, signIn(func(s *snapshot) { s.HasPassword, s.Providers = false, []string{"apple"} }), "They sign in with another account, so there's no password to reset."},
 		{"reset, email with no password", signinemail.Reset, signIn(func(s *snapshot) { s.HasPassword = false }), ""},
-		{"magic, google only", signinemail.MagicLink, signIn(func(s *snapshot) { s.HasPassword, s.Providers = false, []string{"apple", "email"} }), ""},
+		{"magic, google only", signinemail.MagicLink, signIn(func(s *snapshot) { s.HasPassword, s.Providers = false, []string{"google", "email"} }), ""},
 		{"reset, fine", signinemail.Reset, signIn(nil), ""},
 	}
 	for _, c := range cases {

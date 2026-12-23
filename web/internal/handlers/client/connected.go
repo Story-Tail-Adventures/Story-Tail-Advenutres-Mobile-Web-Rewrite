@@ -28,8 +28,8 @@ var ConnectedCopy = struct {
 	UnlinkCta:      "Unlink",
 	LinkDeferred:   "Coming with the next release",
 	UnlinkDeferred: "Coming with the next release",
-	EmailAccountNote: "You sign in with an email address and password. Linking Google or " +
-		"Apple would let you skip the password — that is coming.",
+	EmailAccountNote: "You sign in with an email address and password. Linking Google " +
+		"would let you skip the password. That is coming.",
 	OAuthNote: "You sign in through the provider above, so there is no password on this " +
 		"account. Changing it is done in that account, not here.",
 	// Doing real work: it answers the question a disabled Unlink button provokes ("so am I
@@ -38,12 +38,11 @@ var ConnectedCopy = struct {
 		"exactly where they are.",
 }
 
-// oauthProviders are the two auth_provider can hold besides email, in the order the screen
-// draws them. The artboard's Facebook row is absent: a provider the enum cannot hold is not
-// "available", and drawing it as such is a promise nothing keeps.
+// oauthProviders are the providers the app offers, in the order the screen draws them. Google
+// only: the artboard's Facebook row was never ours, and Apple was ruled out 2026-12-23
+// (docs/BRD.md §6.1). Drawing either as "available" is a promise nothing keeps.
 var oauthProviders = []struct{ id, label string }{
 	{"google", "Google"},
-	{"apple", "Apple"},
 }
 
 var connectedSpec = page.Spec{
@@ -109,7 +108,14 @@ func (a *area) mountConnected(rt *gate.Router) error {
 
 		note := ConnectedCopy.EmailAccountNote
 		if known && provider != "" && provider != "email" {
-			note = ConnectedCopy.OAuthNote
+			// auth_provider can still hold a value we do not offer (its unused "apple"). No row
+			// above says "Connected" then, so the note must not point at one.
+			note = NoPasswordBody(provider)
+			for _, p := range oauthProviders {
+				if p.id == provider {
+					note = ConnectedCopy.OAuthNote
+				}
+			}
 		}
 		d.Text("account-note", note)
 		d.Text("safety-note", ConnectedCopy.SafetyNote)

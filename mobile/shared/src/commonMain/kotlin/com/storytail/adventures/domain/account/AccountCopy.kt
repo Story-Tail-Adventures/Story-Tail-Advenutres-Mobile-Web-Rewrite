@@ -1,6 +1,9 @@
 package com.storytail.adventures.domain.account
 
 import com.storytail.adventures.content.public.LegalSlug
+import com.storytail.adventures.domain.auth.OAUTH_PROVIDERS
+import com.storytail.adventures.domain.auth.PROVIDER_LABEL
+import com.storytail.adventures.domain.auth.columnValue
 
 /**
  * Screen Inventory §2.5's copy, the Kotlin twin of the ten `content.ts` modules under
@@ -40,7 +43,7 @@ object AccountMessages {
     const val SECURITY = "Security"
     const val SECURITY_SUB = "Password and two-factor"
     const val CONNECTED = "Connected accounts"
-    const val CONNECTED_SUB = "Google and Apple sign-in"
+    const val CONNECTED_SUB = "Google sign-in"
     const val HELP = "Help & support"
     const val HELP_SUB = "Common questions, or message Gyasi"
     const val PRIVACY = "Privacy & data"
@@ -123,7 +126,7 @@ object ConnectedMessages {
     const val UNLINK_CTA = "Unlink"
     const val LINK_DEFERRED = "Coming with the next release"
     const val UNLINK_DEFERRED = "Coming with the next release"
-    const val EMAIL_ACCOUNT_NOTE = "You sign in with an email address and password. Linking Google or Apple would let you skip the password — that is coming."
+    const val EMAIL_ACCOUNT_NOTE = "You sign in with an email address and password. Linking Google would let you skip the password. That is coming."
     const val OAUTH_ACCOUNT_NOTE = "You sign in through the provider above, so there is no password on this account. Changing it is done in that account, not here."
     const val SAFETY_NOTE = "Unlinking never deletes anything. Your trips, documents and messages stay exactly where they are."
 }
@@ -230,17 +233,24 @@ private val LONG_MONTHS = listOf(
 fun documentsSub(files: Int): String = "$files ${if (files == 1) "file" else "files"}"
 
 /**
- * `SECURITY.noPasswordBody`. [provider] is the raw `account.auth_provider` value, so the two
- * known ones are given their proper names and anything else is echoed rather than guessed at.
+ * `SECURITY.noPasswordBody`. [provider] is the raw `account.auth_provider` value. One the app
+ * offers gets its proper name; anything else (the enum's unused `apple`) is not named.
  */
 fun noPasswordBody(provider: String): String {
-    val label = when (provider) {
-        "google" -> "Google"
-        "apple" -> "Apple"
-        else -> provider
-    }
+    val label = OAUTH_PROVIDERS.find { it.columnValue == provider }?.let { PROVIDER_LABEL.getValue(it) }
+        ?: "another account"
     return "You sign in with $label, so there is no password here to change. " +
         "Manage it in that account."
+}
+
+/**
+ * The note under the rows on 2.5.8. A stored provider the app does not offer has no row that
+ * says "Connected", so its note must not point at "the provider above".
+ */
+fun connectedAccountNote(provider: String): String = when {
+    provider == "email" -> ConnectedMessages.EMAIL_ACCOUNT_NOTE
+    OAUTH_PROVIDERS.any { it.columnValue == provider } -> ConnectedMessages.OAUTH_ACCOUNT_NOTE
+    else -> noPasswordBody(provider)
 }
 
 /** `CLOSE.whatHappens`. No card line: the app holds no card since 2026-10-16. */

@@ -35,13 +35,11 @@
 
       <div class="alert alert-error" role="alert" aria-live="polite" data-slot="form-error"><div class="alert-message"><span data-slot="form-error-text">Something went sideways on our end. Try again in a moment.</span><span data-slot="form-error-action"> <a class="link link-inherit auth-error-link" href="/login" data-slot="form-error-link">Sign in</a>.</span></div></div>
 
-      <!-- The social pair belongs to the auth-oauth form below (the form attribute), so Enter in
-           a field submits this form rather than "clicking" the first social button. -->
+      <!-- The Google button belongs to the auth-oauth form below (the form attribute), so Enter in
+           a field submits this form rather than "clicking" that button. -->
       <fieldset class="auth-fieldset">
         <button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" name="provider" value="google" data-slot="google-on">Sign up with Google</button>
         <span class="btn-tooltip btn-block" title="Social sign-up isn't switched on yet — use your email below." data-slot="google-off"><button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" disabled tabindex="-1" title="Social sign-up isn't switched on yet — use your email below.">Sign up with Google</button></span>
-        <button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" name="provider" value="apple" data-slot="apple-on">Sign up with Apple</button>
-        <span class="btn-tooltip btn-block" title="Social sign-up isn't switched on yet — use your email below." data-slot="apple-off"><button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" disabled tabindex="-1" title="Social sign-up isn't switched on yet — use your email below.">Sign up with Apple</button></span>
       </fieldset>
 
       <div class="divider-label" role="none"><span>OR EMAIL</span></div>
