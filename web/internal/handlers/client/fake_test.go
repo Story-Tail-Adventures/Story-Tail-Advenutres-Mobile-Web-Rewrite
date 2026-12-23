@@ -38,6 +38,9 @@ func tokenAt(sub, aal string) string {
 	return "h." + base64.RawURLEncoding.EncodeToString(b) + ".s"
 }
 
+// serviceKey is the made-up service-role key of a harness whose functions run in Go.
+const serviceKey = "service-key"
+
 type call struct {
 	Method, Path string
 	Query        url.Values
@@ -63,6 +66,15 @@ type fake struct {
 	// base is the fake's own URL, which is also the Supabase URL the server is configured
 	// with — so a storage redirect can be checked against it.
 	base string
+	// signedOut makes GoTrue refuse every token, as it does once a session has been ended.
+	signedOut bool
+	// lockedAt is when an advisor put the account on hold, or nil.
+	lockedAt any
+	// service is what the service-role key is answered, by "METHOD /path". Used only by a
+	// harness that has the key, where functions run in Go.
+	service map[string]string
+	// around, when set, sees every call before it is answered and says when to answer it.
+	around func(r *http.Request, answer func())
 }
 
 func newFake() *fake {
@@ -99,6 +111,17 @@ func (f *fake) failTable(table string) {
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	around := f.around
+	f.mu.Unlock()
+	if around != nil {
+		around(r, func() { f.answer(w, r) })
+		return
+	}
+	f.answer(w, r)
+}
+
+func (f *fake) answer(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
@@ -111,10 +134,18 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if bearer == serviceKey {
+		reply, ok := f.service[r.Method+" "+r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = io.WriteString(w, reply)
+		return
+	}
 
 	switch {
 	case r.URL.Path == "/auth/v1/user":
-		if !strings.HasPrefix(bearer, "h.") {
+		if f.signedOut || !strings.HasPrefix(bearer, "h.") {
 			send(401, map[string]any{"code": "bad_jwt"})
 			return
 		}
@@ -139,8 +170,14 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	case r.URL.Path == "/rest/v1/platform_user":
+		if f.failing["platform_user"] {
+			send(500, map[string]any{"message": "boom"})
+			return
+		}
 		row := map[string]any{"role": f.role, "onboarding_step": nil,
-			"onboarding_completed_at": "2026-01-01T00:00:00Z", "id": "pu-1", "time_zone": "America/New_York"}
+			"onboarding_completed_at": "2026-01-01T00:00:00Z", "id": "pu-1", "time_zone": "America/New_York",
+			"account_id": "u-jordan", "agent_id": nil, "client_id": "c-1",
+			"account": map[string]any{"locked_at": f.lockedAt}}
 		if f.step != "" {
 			row["onboarding_step"] = f.step
 			row["onboarding_completed_at"] = nil
@@ -259,10 +296,38 @@ func newHarness(t *testing.T) *harness {
 	f := newFake()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	f.base = srv.URL
+	return newHarnessAt(t, f, srv.URL, "")
+}
+
+// inMemory answers the server's calls to Supabase from the fake, with no network between.
+type inMemory struct{ f *fake }
+
+func (m inMemory) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	rec := httptest.NewRecorder()
+	m.f.ServeHTTP(rec, r)
+	return rec.Result(), nil
+}
+
+// newHarnessInMemory is newHarness for a test on synctest's clock, which stands still while
+// anything waits on a real connection. With a service-role key, functions run in Go.
+func newHarnessInMemory(t *testing.T, key string) *harness {
+	t.Helper()
+	f := newFake()
+	old := http.DefaultTransport
+	http.DefaultTransport = inMemory{f}
+	t.Cleanup(func() { http.DefaultTransport = old })
+	return newHarnessAt(t, f, "http://supabase.test", key)
+}
+
+func newHarnessAt(t *testing.T, f *fake, supabaseURL, key string) *harness {
+	t.Helper()
+	f.base = supabaseURL
 	cfg := config.Config{
 		Env: config.Development, Port: "8080", SiteURL: "http://localhost:8080",
-		SupabaseURL: srv.URL, SupabaseAnonKey: "anon", InquiryEmail: "gyasi@example.com",
+		SupabaseURL: supabaseURL, SupabaseAnonKey: "anon", SupabaseServiceRoleKey: key, InquiryEmail: "gyasi@example.com",
 	}
 	logs := &bytes.Buffer{}
 	h, err := server.New(cfg, pages.FS, assets.FS, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -295,11 +360,15 @@ func (hn *harness) signedIn() *client {
 }
 
 func (c *client) do(method, target string, form url.Values) *httptest.ResponseRecorder {
-	var body io.Reader
-	if form != nil {
-		body = strings.NewReader(form.Encode())
+	if form == nil {
+		return c.send(method, target, nil)
 	}
-	req := httptest.NewRequest(method, target, body)
+	return c.send(method, target, strings.NewReader(form.Encode()))
+}
+
+// send is do for a test that has its own way of sending the form.
+func (c *client) send(method, target string, form io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, form)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")

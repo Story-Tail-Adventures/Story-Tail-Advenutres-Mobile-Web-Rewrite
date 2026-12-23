@@ -40,12 +40,15 @@ var whatwgDomain = idna.New(
 	idna.CheckJoiners(true),
 )
 
+// noTabsOrNewlines takes out the characters the URL Standard drops anywhere in a URL.
+var noTabsOrNewlines = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
 // parseWebURL parses an absolute URL as new URL(input) would, reporting false where that
 // throws.
 func parseWebURL(input string) (webURL, bool) {
 	// Leading and trailing C0 controls and spaces go, then every tab and newline anywhere.
 	input = strings.TrimFunc(input, func(r rune) bool { return r <= 0x20 })
-	input = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(input)
+	input = noTabsOrNewlines.Replace(input)
 
 	colon := strings.IndexByte(input, ':')
 	if colon < 1 || !isASCIIAlpha(input[0]) {

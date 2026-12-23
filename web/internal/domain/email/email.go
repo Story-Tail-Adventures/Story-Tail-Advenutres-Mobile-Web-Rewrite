@@ -108,7 +108,7 @@ func ConfigFromEnv(env func(name string) string) (*Config, error) {
 		return nil, errors.New("EMAIL_FROM_ADDRESS must be an email address.")
 	}
 	if !siteOrigin.MatchString(siteURL) || (!local && !strings.HasPrefix(siteURL, "https://")) {
-		return nil, errors.New("EMAIL_SITE_URL must be the app's origin, e.g. https://storytailadventures.vercel.app.")
+		return nil, errors.New("EMAIL_SITE_URL must be the app's origin, e.g. https://app.example.com.")
 	}
 	if !anyURL.MatchString(unsubscribeURL) || (!local && !strings.HasPrefix(unsubscribeURL, "https://")) {
 		return nil, errors.New("EMAIL_UNSUBSCRIBE_URL must be the email-unsubscribe function's URL.")

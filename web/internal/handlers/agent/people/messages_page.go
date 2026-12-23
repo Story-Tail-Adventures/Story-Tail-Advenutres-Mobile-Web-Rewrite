@@ -845,6 +845,7 @@ func (a *app) sendMessage(w http.ResponseWriter, r *http.Request, v visit, q inb
 
 	id := draftID(f, body, note)
 	again := func(msg string, status int) {
+		msg = web.RefusedDraft(msg, msgSendFailed, &body)
 		a.redrawThread(w, r, v, q, conversationID, msgState{Error: msg, Body: body, Note: note, MessageID: id}, status)
 	}
 	if jsTrim(body) == "" {

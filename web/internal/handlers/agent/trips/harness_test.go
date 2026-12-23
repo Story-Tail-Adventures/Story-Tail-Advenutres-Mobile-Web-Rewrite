@@ -41,12 +41,16 @@ type fakeSupabase struct {
 	role      string // platform_user.role
 	aal       string // the access token's aal claim
 	hasFactor bool
-	reads     map[string]reply            // rpc name -> reply
-	tables    map[string][]map[string]any // table name -> seeded rows, served through matching
-	tripScope string                      // the trip the fixtures are for; see the p_trip_id check below
-	functions map[string][]reply
-	readLog   []recorded
-	callLog   []recorded
+	// ownRowReads counts the reads of platform_user.
+	ownRowReads int
+	// ownRowDown makes that read fail.
+	ownRowDown bool
+	reads      map[string]reply            // rpc name -> reply
+	tables     map[string][]map[string]any // table name -> seeded rows, served through matching
+	tripScope  string                      // the trip the fixtures are for; see the p_trip_id check below
+	functions  map[string][]reply
+	readLog    []recorded
+	callLog    []recorded
 }
 
 func newFake() *fakeSupabase {
@@ -84,15 +88,13 @@ func (f *fakeSupabase) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "u-agent", "email": "advisor@example.test", "factors": factors})
 	case r.URL.Path == "/rest/v1/platform_user":
-		sel := r.URL.Query().Get("select")
-		switch {
-		case strings.Contains(sel, "role"):
-			_, _ = w.Write([]byte(`[{"role":"` + f.role + `","onboarding_step":null,"onboarding_completed_at":null}]`))
-		case strings.Contains(sel, "display_name"):
-			_, _ = w.Write([]byte(`[{"display_name":"Gyasi Story","time_zone":"America/Chicago"}]`))
-		default:
-			_, _ = w.Write([]byte(`[]`))
+		f.ownRowReads++
+		if f.ownRowDown {
+			w.WriteHeader(500)
+			return
 		}
+		_, _ = w.Write([]byte(`[{"role":"` + f.role + `","onboarding_step":null,"onboarding_completed_at":null,` +
+			`"display_name":"Gyasi Story","time_zone":"America/Chicago"}]`))
 	case strings.HasPrefix(r.URL.Path, "/rest/v1/rpc/"):
 		name := strings.TrimPrefix(r.URL.Path, "/rest/v1/rpc/")
 		f.readLog = append(f.readLog, recorded{name, body})

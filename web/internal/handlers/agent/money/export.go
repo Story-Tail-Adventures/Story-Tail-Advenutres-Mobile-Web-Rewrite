@@ -36,12 +36,14 @@ func (a *app) serveLedgerExport(w http.ResponseWriter, r *http.Request) {
 	// A GET that writes an audit row must not be triggerable from another site: SameSite=Lax
 	// cookies ride along on a cross-site top-level navigation, so a link elsewhere could make
 	// a signed-in advisor's browser "export". Browsers say where a request came from.
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-		w.Header().Set("Cache-Control", web.NoStore)
-		w.WriteHeader(http.StatusForbidden)
+	if !fromThisSite(r, a.d.SecureCookies) {
+		refuseExport(w)
 		return
 	}
-	st, _ := session.From(r.Context())
+	st, done := a.beginDownload(w, r)
+	if done {
+		return
+	}
 	q := ledgerQueryFrom(r.URL.Query())
 	// Every page of the current filters: the export URL carries no `page`, and a stray one
 	// is dropped here too.
@@ -92,15 +94,36 @@ func (a *app) serveLedgerExport(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("\ufeff" + *reply.CSV))
 }
 
+// beginDownload runs the checks every agent page runs (admit: the advisor's role and a second
+// factor used in this session) before a download asks for anything. done is true when it has
+// already answered. An admin has no desk here, and a file has no page to say so on. For the
+// same reason it leaves a waiting flash message for the next page that can show it.
+func (a *app) beginDownload(w http.ResponseWriter, r *http.Request) (st session.State, done bool) {
+	v, done := admit(w, r, a.d)
+	if done {
+		return v.st, true
+	}
+	if v.noAccess {
+		web.Error(w, http.StatusForbidden)
+		return v.st, true
+	}
+	return v.st, false
+}
+
 // exportFailed says so in words: this is a navigation, so the advisor is looking at the
 // answer rather than at the page they left.
 func exportFailed(w http.ResponseWriter) {
+	exportWords(w, http.StatusServiceUnavailable, copyExportFailed)
+}
+
+// exportWords answers a download with a sentence instead of a file.
+func exportWords(w http.ResponseWriter, status int, words string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("Cache-Control", web.NoStore)
 	h.Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte(copyExportFailed))
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(words))
 }
 
 // serveExportHead answers HEAD. Without it the mux would answer a HEAD by running the GET —

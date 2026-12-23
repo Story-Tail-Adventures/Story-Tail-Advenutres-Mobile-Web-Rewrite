@@ -63,19 +63,13 @@ type visit struct {
 	chrome   shell.Chrome
 }
 
-type identityRow struct {
-	DisplayName *string `json:"display_name"`
-	TimeZone    *string `json:"time_zone"`
-}
-
-// begin runs the (agent) layout's checks. done is true when it has already answered (a
-// redirect); the handler returns at once.
-func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
+// admit runs the (agent) layout's checks: signed in, an advisor, and a second factor used in
+// this session. done is true when it has already answered (a redirect).
+func admit(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
 	v.zoneName = defaultZone
 	st, ok := session.From(r.Context())
 	if !ok {
 		// No gate state at all: the development server with no Supabase.
-		v.chrome = shell.Chrome{Flash: web.TakeFlash(w, r, d.SecureCookies)}
 		return v, false
 	}
 	if !st.SignedIn {
@@ -100,29 +94,27 @@ func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, do
 			web.SeeOther(w, r, to)
 			return v, true
 		}
-		// NO FILTER, AND THAT IS DELIBERATE. platform_user carries a unique index on
-		// account_id (initial.sql) and its only SELECT policy is
-		// `account_id = auth.uid()` (auth_bridge.sql), so a signed-in visitor can see
-		// exactly their own row and MaybeOne can never find a second. Adding an .Eq()
-		// here would need the account id, which this request does not carry.
-		//
-		// This is the sub-area's ONLY PostgREST table read; everything else goes through
-		// agentread, where the Postgres function scopes itself by current_agent_id(). The
-		// test double applies eq. filters (harness_test.go's matching), so a read added
+		// The status read already brought the name and the zone (a render decision means it
+		// is not nil). It carries NO FILTER, AND THAT IS DELIBERATE: platform_user has a
+		// unique index on account_id (initial.sql) and its only SELECT policy is
+		// `account_id = auth.uid()` (auth_bridge.sql), so a signed-in visitor can see exactly
+		// their own row. It is the sub-area's ONLY PostgREST table read; everything else goes
+		// through agentread, where the Postgres function scopes itself by current_agent_id().
+		// The test double applies eq. filters (harness_test.go's matching), so a read added
 		// here later that forgets its filter will be caught.
-		row, found, err := supa.MaybeOne[identityRow](r.Context(), d.Supa, st.AccessToken, "platform_user",
-			supa.Q().Select("display_name,time_zone"))
-		if err != nil {
-			d.Log.Warn("agent identity read failed", "err", err)
+		v.chrome.Initials = shell.AgentInitials(status.DisplayName)
+		if strings.TrimSpace(status.TimeZone) != "" {
+			v.zoneName = status.TimeZone
 		}
-		if found {
-			if row.DisplayName != nil {
-				v.chrome.Initials = shell.AgentInitials(*row.DisplayName)
-			}
-			if row.TimeZone != nil && strings.TrimSpace(*row.TimeZone) != "" {
-				v.zoneName = *row.TimeZone
-			}
-		}
+	}
+	return v, false
+}
+
+// begin is admit plus what only a page shows: any waiting message. The handler returns at
+// once when done is true.
+func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
+	if v, done = admit(w, r, d); done {
+		return v, true
 	}
 	v.chrome.Flash = web.TakeFlash(w, r, d.SecureCookies)
 	return v, false

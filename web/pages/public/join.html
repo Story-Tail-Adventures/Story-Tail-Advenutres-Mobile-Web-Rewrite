@@ -11,8 +11,8 @@
   A field's hint and its error swap: components/ui/Field renders the hint only when there is
   no error, and points aria-describedby at whichever is there. join.go removes the other.
 
-  The prototype's Google button carries a Facebook glyph and its Apple button a generic user
-  icon (fidelity spec §6.5); both were dropped, and the buttons are text-only like 2.1.1.
+  The prototype's Google button carries a Facebook glyph (fidelity spec §6.5); it was dropped,
+  and the button is text-only like 2.1.1. Its Apple button is not offered (BRD §6.1).
 -->
 <html lang="en">
 <head>
@@ -46,7 +46,6 @@
 
         <div class="stack gap-1 gate-social">
           <button class="btn btn-outlined st-btn btn-large btn-block" type="button" disabled title="Social sign-in isn't switched on yet — use your email below." data-slot="google">Continue with Google</button>
-          <button class="btn btn-outlined st-btn btn-large btn-block" type="button" disabled title="Social sign-in isn't switched on yet — use your email below." data-slot="apple">Continue with Apple</button>
         </div>
 
         <div class="gate-divider">

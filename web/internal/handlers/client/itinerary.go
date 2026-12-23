@@ -101,14 +101,14 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 	}
 
 	rt.Protected("GET /trips/{tripId}/itinerary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v, ok := a.enter(w, r)
+		v, ok := a.enterReading(w, r, itineraryClientColumns)
 		if !ok {
 			return
 		}
 		tripID := r.PathValue("tripId")
 		d := tmpl.New()
 
-		it, found, err := a.loadItinerary(r.Context(), v.AccessToken, tripID, a.today())
+		it, found, err := a.loadItinerary(r.Context(), v, tripID, a.today())
 		if err != nil {
 			a.Log.Warn("client: itinerary read failed", "err", err)
 			a.itineraryMissing(w, r, v, d, tripID, http.StatusServiceUnavailable, itinNotFoundTitle, itinNotFoundBody)
@@ -142,8 +142,9 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 				row.Text("chip-link", DayShort(it.Days[i].DayNumber))
 			})
 		} else {
+			// Removing the strip takes its repeat with it. Filling the repeat after that is
+			// refused, and then the page does not render at all.
 			d.Remove("strip")
-			d.Repeat("day-chips", 0, nil)
 		}
 
 		if it.IntroNote == "" {
@@ -154,8 +155,7 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 
 		if len(it.Days) == 0 {
 			d.Keep("no-days")
-			d.Remove("days")
-			d.Repeat("rows", 0, nil)
+			d.Remove("days") // and its rows, as with the strip above
 		} else {
 			d.Remove("no-days")
 			d.Keep("days")
@@ -324,7 +324,7 @@ func (a *area) mountItineraryDay(rt *gate.Router) error {
 	}
 
 	rt.Protected("GET /trips/{tripId}/itinerary/{day}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v, ok := a.enter(w, r)
+		v, ok := a.enterReading(w, r, itineraryClientColumns)
 		if !ok {
 			return
 		}
@@ -334,7 +334,7 @@ func (a *area) mountItineraryDay(rt *gate.Router) error {
 			httpRedirect(w, r, "/trips/"+tripID+"/itinerary")
 			return
 		}
-		it, found, readErr := a.loadItinerary(r.Context(), v.AccessToken, tripID, a.today())
+		it, found, readErr := a.loadItinerary(r.Context(), v, tripID, a.today())
 		if readErr != nil {
 			a.Log.Warn("client: itinerary read failed", "err", readErr)
 		}

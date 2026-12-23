@@ -138,7 +138,7 @@ build**, not after. Set Node to 22 to match `deploy.yml`.
 
 ### 4.4 Change the app's address
 
-`NEXT_PUBLIC_SITE_URL` moves off `storytailadventures.vercel.app`. Everything downstream of it:
+`NEXT_PUBLIC_SITE_URL` moves off the old Vercel address, which no longer serves anything. Everything downstream of it:
 
 - Canonical URLs and the sitemap (`web/app/seo.ts` derives both from `env.siteUrl`)
 - **Supabase auth redirect allowlist.** Miss this and sign-in breaks on cutover. It is the
@@ -271,7 +271,7 @@ project is still aliased and the account is unpaused. Which it is not today: see
 - line ~591: `deploy.yml` deploys to Vercel via the Vercel CLI
 - line ~630: the "Web hosting | Vercel | Native Next.js home" row
 - line ~640: the MVP run-rate estimate, which assumes the Vercel free tier
-- line ~659: "App address", which names the `vercel.app` alias
+- line ~659: "App address", which names the old Vercel alias
 
 Per `CLAUDE.md`'s document hierarchy, update that document as part of the change rather than
 after it.

@@ -9,7 +9,9 @@ import (
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits/cardtest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 )
@@ -118,6 +120,23 @@ func TestValidation(t *testing.T) {
 		}
 		if len(db.calls) != 0 {
 			t.Errorf("%s reached the database", c.body)
+		}
+	}
+}
+
+// A message and an internal note alike: both are rows in the thread.
+func TestAgentMessageRefusesCardNumber(t *testing.T) {
+	for _, note := range []string{"false", "true"} {
+		for _, f := range cardtest.Forms() {
+			db := &fakeDB{}
+			_, _, err := run(t, db, `{"op":"send","conversationId":"`+conv+`","body":"`+f.Text+`","internalNote":`+note+`,"messageId":"`+msgID+`"}`)
+			p, ok := problem.As(err)
+			if !ok || p.Status != 400 || p.Detail != message.CardNumberRefusalAdvisor {
+				t.Errorf("%s, note %s: %v", f.Name, note, err)
+			}
+			if len(db.calls) != 0 || len(db.audits) != 0 {
+				t.Errorf("note %s: a refused message reached the database: %v %v", note, len(db.calls), len(db.audits))
+			}
 		}
 	}
 }

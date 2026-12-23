@@ -11,6 +11,7 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 )
 
@@ -18,6 +19,9 @@ import (
 type verified struct {
 	userID string
 	jwt    string
+	// own is the caller's platform_user row, when the page that is calling has already read
+	// it in this request and it said the account is not on hold. Nil means read it.
+	own *session.Own
 }
 
 // bearer reads `Authorization: Bearer <jwt>` exactly as requireUser did (case-sensitive).
@@ -46,6 +50,23 @@ func Verify(d *Deps, r *http.Request) (*http.Request, error) {
 	return r.WithContext(context.WithValue(r.Context(), verifiedKey, verified{userID: u.ID, jwt: jwt})), nil
 }
 
+// VerifyInProcess is Verify for a call a web page makes (Registry.Call, never the HTTP door).
+// The page's own gate has asked GoTrue about this visitor's token moments ago, in this same
+// request; when it is the very same token, that answer stands and GoTrue is not asked twice.
+// In every other case (no gate, another token, an old answer) this is Verify.
+func VerifyInProcess(d *Deps, r *http.Request) (*http.Request, error) {
+	jwt, ok := bearer(r)
+	if !ok {
+		return Verify(d, r)
+	}
+	userID, ok := session.Verified(r.Context(), jwt)
+	if !ok {
+		return Verify(d, r)
+	}
+	v := verified{userID: userID, jwt: jwt, own: session.TakeOwn(r.Context(), jwt)}
+	return r.WithContext(context.WithValue(r.Context(), verifiedKey, v)), nil
+}
+
 // secondFactorMethods are the amr methods that are a SECOND factor. The first factor is
 // "password" (or the OAuth provider); it must never satisfy requireRecentMfa.
 var secondFactorMethods = map[string]bool{"totp": true, "mfa/totp": true, "phone": true, "mfa/sms": true, "webauthn": true}
@@ -56,10 +77,7 @@ type platformUserRow struct {
 	AgentID  *string         `json:"agent_id"`
 	ClientID *string         `json:"client_id"`
 	Account  json.RawMessage `json:"account"`
-}
-
-type accountRow struct {
-	LockedAt *string `json:"locked_at"`
+	Agent    json.RawMessage `json:"agent"`
 }
 
 // RequireUser is requireUser: the verified caller resolved to their platform_user row.
@@ -79,19 +97,9 @@ func RequireUser(d *Deps, r *http.Request) (*caller.Context, error) {
 		v = vr.Context().Value(verifiedKey).(verified)
 	}
 
-	var pu platformUserRow
-	found, err := d.DB.From("platform_user").
-		Select("id, role, agent_id, client_id, account:account_id(locked_at)").
-		Eq("account_id", v.userID).
-		MaybeSingle(r.Context(), &pu)
+	pu, err := loadCaller(d, r, v)
 	if err != nil {
-		return nil, problem.Unauthorized("Could not resolve the caller.")
-	}
-	if !found {
-		return nil, problem.Forbidden("This account has no platform user.")
-	}
-	if lockedAt(pu.Account) {
-		return nil, problem.Forbidden("This account is on hold.")
+		return nil, err
 	}
 
 	claims := decodeClaims(v.jwt)
@@ -101,6 +109,7 @@ func RequireUser(d *Deps, r *http.Request) (*caller.Context, error) {
 		Role:           pu.Role,
 		AgentID:        pu.AgentID,
 		ClientID:       pu.ClientID,
+		AgentStatus:    caller.AgentStatus(pu.Agent),
 		AAL:            "aal1",
 	}
 	if s, _ := claims.Get("aal").Str(); s == "aal2" {
@@ -131,18 +140,26 @@ func RequireUser(d *Deps, r *http.Request) (*caller.Context, error) {
 	return c, nil
 }
 
-// lockedAt reads account.locked_at from the embedded resource, which PostgREST returns as an
-// object (or, for a to-many shape, an array).
-func lockedAt(raw json.RawMessage) bool {
-	var a accountRow
-	if json.Unmarshal(raw, &a) == nil {
-		return a.LockedAt != nil
+// loadCaller is the caller's platform_user row, once it is known not to be on hold.
+func loadCaller(d *Deps, r *http.Request, v verified) (platformUserRow, error) {
+	if o := v.own; o != nil {
+		return platformUserRow{ID: o.ID, Role: o.Role, AgentID: o.AgentID, ClientID: o.ClientID}, nil
 	}
-	var arr []accountRow
-	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
-		return arr[0].LockedAt != nil
+	var pu platformUserRow
+	found, err := d.DB.From("platform_user").
+		Select("id, role, agent_id, client_id, account:account_id(locked_at), agent:agent_id(status)").
+		Eq("account_id", v.userID).
+		MaybeSingle(r.Context(), &pu)
+	if err != nil {
+		return pu, problem.Unauthorized("Could not resolve the caller.")
 	}
-	return false
+	if !found {
+		return pu, problem.Forbidden("This account has no platform user.")
+	}
+	if caller.Locked(pu.Account) {
+		return pu, problem.Forbidden("This account is on hold.")
+	}
+	return pu, nil
 }
 
 // decodeClaims reads a JWT's payload without checking it: only ever called on a token

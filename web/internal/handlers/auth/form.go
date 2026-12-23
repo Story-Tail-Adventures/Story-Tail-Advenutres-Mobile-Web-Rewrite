@@ -92,19 +92,15 @@ func fillFields(d *page.Doc, errs validate.Errors, fields ...field) {
 	}
 }
 
-// fillSocial shows each OAuth button live or disabled with its reason, as configured.
-func fillSocial(d *page.Doc, googleOn, appleOn bool) {
-	pick := func(name string, on bool) {
-		if on {
-			d.Keep(name + "-on")
-			d.Remove(name + "-off")
-		} else {
-			d.Remove(name + "-on")
-			d.Keep(name + "-off")
-		}
+// fillSocial shows the Google button live or disabled with its reason, as configured.
+func fillSocial(d *page.Doc, googleOn bool) {
+	if googleOn {
+		d.Keep("google-on")
+		d.Remove("google-off")
+	} else {
+		d.Remove("google-on")
+		d.Keep("google-off")
 	}
-	pick("google", googleOn)
-	pick("apple", appleOn)
 }
 
 // nextFrom is a request's ?next=, made safe (web/lib/safe-next.ts), with /dashboard as the

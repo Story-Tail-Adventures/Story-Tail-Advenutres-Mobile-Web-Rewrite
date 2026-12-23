@@ -75,7 +75,7 @@ The web application (responsive, desktop-and-mobile-browser ready), the mobile a
 
 ### 4.2 Out of Scope (Phase 1)
 
-Direct payment processing where the client is charged by Story-Tail Adventures (we are an advisor — suppliers charge clients; we only hold card auth to pay suppliers. Since 2026-10-16 we hold no card auth either: clients pay suppliers through pay links, see §10). Replacing Inteletravel's role as host agency or booking-of-record. Replacing the public marketing site at adventures.story-tail.com (the platform lives at its own address, https://storytailadventures.vercel.app; consolidation can come later). A full agent-to-agent collaboration suite (this is built for a small team to start). Direct integration with every cruise line or tour operator (we'll integrate with aggregators).
+Direct payment processing where the client is charged by Story-Tail Adventures (we are an advisor — suppliers charge clients; we only hold card auth to pay suppliers. Since 2026-10-16 we hold no card auth either: clients pay suppliers through pay links, see §10). Replacing Inteletravel's role as host agency or booking-of-record. Replacing the public marketing site at adventures.story-tail.com (the platform lives at its own address, such as https://app.example.com; consolidation can come later). A full agent-to-agent collaboration suite (this is built for a small team to start). Direct integration with every cruise line or tour operator (we'll integrate with aggregators).
 
 ### 4.3 Assumptions
 
@@ -109,7 +109,12 @@ Suppliers do not log into the Story-Tail platform. They are referenced as data �
 
 ### 6.1 Account & Authentication
 
-Clients can self-register with email and password, or sign up via social login (Google, Apple). Returning clients receive a welcome experience that connects their email to any existing trip records the agent has already created in the system, so they immediately see their travel history on first login. Password reset, email verification, and multi-factor authentication (optional for clients; the old "recommended for users who store payment cards" no longer applies, since no cards are stored after 2026-10-16) must be supported.
+Clients can self-register with email and password, or sign up via social login (Google; not Apple, see the ruling below). Returning clients receive a welcome experience that connects their email to any existing trip records the agent has already created in the system, so they immediately see their travel history on first login. Password reset, email verification, and multi-factor authentication (optional for clients; the old "recommended for users who store payment cards" no longer applies, since no cards are stored after 2026-10-16) must be supported.
+
+> **DECIDED 2026-12-23: Google is the only social sign-in, and Sign in with Apple will not be
+> added.** Google stays built and waits behind its switch (`AUTH_GOOGLE_ENABLED`) until it is
+> turned on. Apple is not offered as a way to sign in, sign up or link an account, on the web or
+> in the app.
 
 ### 6.2 Trip Dashboard
 
@@ -158,6 +163,18 @@ Prospective and existing clients can search for trips by destination, dates, tra
 >
 > **What absorbs a visitor who will not sign up:** ~~the "Message Gyasi" email that already
 > ships (`web/lib/public/inquiry.ts`)~~ superseded 2026-10-21, see below.
+
+> **DECIDED 2026-12-22: a client may send at most 5 quote requests an hour and 20 a day.**
+
+*How the limit is built (2026-12-22; an implementation note, not part of the ruling).* Each request
+makes a trip and alerts the advisor. The server counts what the client sent in the last hour and
+the last 24 hours, from the audit row every request leaves, so a request still counts after the
+advisor has moved or cancelled the trip, and a trip the advisor makes by hand never counts. Past
+either number nothing is made, and the answer is a 429 with a kind sentence that points to a
+message instead. A repeat of a request that already went in is told so, whatever the count. One
+client's requests are handled one at a time within one running copy of the server. While two copies
+run side by side, as during a deploy, a few more could get in. Closing that takes one SQL function
+that counts and inserts together, which is a follow-up.
 
 > **DECIDED 2026-10-21: a message without an account is a LEAD, and leads are tracked (P2).**
 > Gyasi's rule, in his words: *"anyone that request a quote is a client, anyone that just
@@ -649,7 +666,7 @@ For the mobile clients, Edge Functions expose a REST API. Mobile consumes that A
 
 **Caching:** Redis for backend-side caching of travel API responses (TTLs tuned per API — flight search results expire in minutes, hotel content can be cached for hours/days).
 
-**Authentication — Supabase Auth.** Supabase Auth handles signup, signin, password reset, magic links, MFA (TOTP and SMS), and social providers (Google, Apple). The web app uses `@supabase/supabase-js` to obtain a session JWT directly from Supabase. Mobile apps consume Supabase Auth either via the official Kotlin SDK or via REST. Edge Functions verify the JWT on every authenticated call. Auth0 or Clerk remain a fallback if Supabase Auth's MFA story proves insufficient for the agent-required-MFA flow.
+**Authentication — Supabase Auth.** Supabase Auth handles signup, signin, password reset, magic links, MFA (TOTP and SMS), and social sign-in (Google only; Sign in with Apple was ruled out 2026-12-23, see §6.1). The web app uses `@supabase/supabase-js` to obtain a session JWT directly from Supabase. Mobile apps consume Supabase Auth either via the official Kotlin SDK or via REST. Edge Functions verify the JWT on every authenticated call. Auth0 or Clerk remain a fallback if Supabase Auth's MFA story proves insufficient for the agent-required-MFA flow.
 
 > **Amended 2026-10-16, no payment SDK.** The paragraph below is superseded. Stripe has left
 > the stack, and no card SDK ships on web, Android or iOS. Clients pay suppliers through pay

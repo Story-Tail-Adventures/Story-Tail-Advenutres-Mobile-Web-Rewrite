@@ -83,13 +83,19 @@ type area struct {
 	off bool
 	// enrollments holds the MFA setup step between "Show my setup code" and the code.
 	enrollments *enrollStore
-	now         func() time.Time
+	// recovery and wrong are what the reset form remembers (recovery.go).
+	recovery *recoveryProofs
+	wrong    *wrongPasswords
+	now      func() time.Time
 }
 
 // Mount registers this area's routes. It runs once at startup; templates are taken here, so a
 // missing page stops the boot.
 func Mount(rt *gate.Router, d handlers.Deps) error {
-	a := &area{Deps: d, off: d.Config.AuthChecksDisabledForLocalDev(), enrollments: newEnrollStore(time.Now), now: time.Now}
+	a := &area{
+		Deps: d, off: d.Config.AuthChecksDisabledForLocalDev(), now: time.Now,
+		enrollments: newEnrollStore(time.Now), recovery: newRecoveryProofs(time.Now), wrong: newWrongPasswords(time.Now),
+	}
 	mounts := []func(*gate.Router) error{
 		a.mountLogin, a.mountRegister, a.mountForgot, a.mountReset, a.mountVerify,
 		a.mountMFAChallenge, a.mountMFASetup, a.mountLink, a.mountConfirm,
@@ -180,7 +186,6 @@ const (
 // The OAuth providers' sign-in hosts, the second hop of a social sign-in's redirect chain.
 var providerOrigin = map[string]string{
 	"google": "https://accounts.google.com",
-	"apple":  "https://appleid.apple.com",
 }
 
 // allowFormRedirects widens THIS response's form-action for a page whose form legitimately
@@ -214,13 +219,10 @@ func (a *area) allowFormRedirects(w http.ResponseWriter, providers ...string) {
 
 // enabledProviders lists the providers whose buttons are live.
 func (a *area) enabledProviders() []string {
-	var out []string
-	for _, p := range []string{"google", "apple"} {
-		if a.providerEnabled(p) {
-			out = append(out, p)
-		}
+	if a.providerEnabled("google") {
+		return []string{"google"}
 	}
-	return out
+	return nil
 }
 
 // callbackURL is the absolute /auth/callback address an emailed or OAuth link comes back to,

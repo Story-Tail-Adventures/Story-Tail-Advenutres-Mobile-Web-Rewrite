@@ -22,9 +22,13 @@ import (
 
 // RequireAgentID is requireAgentId: agent role, aal2, and an advisor record that is not
 // archived (public.agent has no self-read policy for the agent role, so the lookup is the
-// service role's).
+// service role's). RequireUser brings the status along with the caller's row; when it could not,
+// it is read here. The test itself, and its place after role and aal2, are the same either way.
 func RequireAgentID(ctx context.Context, db *service.Client, c *caller.Context) (string, error) {
 	return agent.RequireAgentID(c, func(agentID string) (string, bool, error) {
+		if c.AgentStatus != "" {
+			return c.AgentStatus, true, nil
+		}
 		var row struct {
 			Status string `json:"status"`
 		}
@@ -137,4 +141,18 @@ func AdvanceOnboarding(ctx context.Context, db *service.Client, platformUserID s
 		return fmt.Errorf("could not advance onboarding: %w", err)
 	}
 	return nil
+}
+
+// AuditExists reports whether this event is already on the record for this row. A step that
+// changes a row and then writes its audit row can stop between the two, so a retry that finds
+// the change made asks this before it calls the job done.
+func AuditExists(ctx context.Context, db *service.Client, eventType, targetEntity, targetID string) (bool, error) {
+	var rows []struct {
+		ID string `json:"id"`
+	}
+	if err := db.From("audit_event").Select("id").Eq("target_entity", targetEntity).Eq("target_id", targetID).
+		Eq("event_type", eventType).Limit(1).Rows(ctx, &rows); err != nil {
+		return false, fmt.Errorf("audit lookup failed: %w", err)
+	}
+	return len(rows) > 0, nil
 }

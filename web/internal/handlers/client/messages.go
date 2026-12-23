@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -65,7 +66,29 @@ func (a *area) mountMessages(rt *gate.Router) error {
 	show := func(w http.ResponseWriter, r *http.Request, v visitor, conversationID string,
 		status int, draft, sendError string) {
 
-		conversations, err := a.loadInbox(r.Context(), v.AccessToken)
+		// The list and the open thread are different questions, so they are asked together.
+		// The answers are still taken in order: no list means no page, whatever the thread
+		// said, so the thread's reads stop with it.
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		var (
+			conversations []InboxConversation
+			err           error
+			thread        *ConversationThreadView
+			found         bool
+			threadErr     error
+		)
+		reads := []func(){func() {
+			if conversations, err = a.loadInbox(ctx, v.AccessToken); err != nil {
+				cancel()
+			}
+		}}
+		if conversationID != "" {
+			reads = append(reads, func() {
+				thread, found, threadErr = a.loadConversationThread(ctx, v, conversationID)
+			})
+		}
+		together(reads...)
 		if err != nil {
 			// A FAILED READ IS NOT AN EMPTY INBOX. "No messages yet" shown to somebody with
 			// six threads is a lie, and the one this screen must not tell.
@@ -80,12 +103,9 @@ func (a *area) mountMessages(rt *gate.Router) error {
 			return
 		}
 
-		var thread *ConversationThreadView
 		if conversationID != "" {
-			var found bool
-			thread, found, err = a.loadConversationThread(r.Context(), v.AccessToken, conversationID)
-			if err != nil {
-				a.Log.Warn("client: conversation read failed", "err", err)
+			if threadErr != nil {
+				a.Log.Warn("client: conversation read failed", "err", threadErr)
 				d := tmpl.New()
 				d.Remove("inbox")
 				d.Remove("pick")
@@ -125,7 +145,7 @@ func (a *area) mountMessages(rt *gate.Router) error {
 			// Below 1200px an open thread is the whole screen and the list is where Back
 			// returns to (§4.4's push); at that width the list comes back beside it.
 			d.Class("inbox", "is-aside", true)
-			a.fillConversation(d, r, v, thread, draft, sendError)
+			a.fillConversation(d, thread, draft, sendError)
 		}
 		a.render(w, r, v, d, status)
 	}
@@ -188,6 +208,7 @@ func (a *area) mountMessages(rt *gate.Router) error {
 			if out.Status == http.StatusServiceUnavailable {
 				msg = MessagesCopy.NewFailed
 			}
+			msg = web.RefusedDraft(msg, MessagesCopy.NewFailed, &body)
 			show(w, r, v, id, out.Status, body, msg)
 		default:
 			web.SeeOther(w, r, back)
@@ -228,7 +249,7 @@ func (a *area) fillInbox(d *page.Doc, r *http.Request, v visitor, conversations 
 	d.Text("new-cta", MessagesCopy.NewCta)
 	d.Keep("new-cta")
 
-	loc := Location(a.travelerZone(r.Context(), v.AccessToken))
+	loc := Location(v.zone)
 	all := InboxRows(conversations, loc, a.now(), activeID)
 
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -299,13 +320,12 @@ func fillThreadList(d *page.Doc, rows []InboxRow, rawQuery string) {
 }
 
 // fillConversation draws the thread in the right pane: 2.2.7's body with a different header.
-func (a *area) fillConversation(d *page.Doc, r *http.Request, v visitor,
-	view *ConversationThreadView, draft, sendError string) {
+func (a *area) fillConversation(d *page.Doc, view *ConversationThreadView, draft, sendError string) {
 
 	d.Attr("back", "aria-label", MessagesCopy.BackToMessages)
 	d.Keep("back")
 
-	card := a.loadAdvisorCard(r.Context(), v.AccessToken)
+	card := view.Advisor
 	if card != nil && card.AvatarURL != "" {
 		d.URL("head-photo", "src", card.AvatarURL)
 		d.Remove("head-initials")
@@ -486,6 +506,7 @@ func (a *area) mountMessageNew(rt *gate.Router) error {
 			if out.Status == http.StatusServiceUnavailable {
 				msg = MessagesCopy.NewFailed
 			}
+			msg = web.RefusedDraft(msg, MessagesCopy.NewFailed, &body)
 			show(w, r, v, out.Status, body, msg)
 		case reply.ConversationID != "":
 			// Into the thread it just created or appended to, because the screen it is

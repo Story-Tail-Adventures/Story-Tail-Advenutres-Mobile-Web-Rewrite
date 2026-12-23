@@ -170,7 +170,7 @@ var (
 	uaOpera      = regexp.MustCompile(`OPR/`)
 	uaChrome     = regexp.MustCompile(`Chrome/|CriOS`)
 	uaSafari     = regexp.MustCompile(`Safari/`)
-	providerName = map[string]string{"google": "Google", "apple": "Apple"}
+	providerName = map[string]string{"google": "Google"}
 )
 
 // deviceLabel ports deviceLabel: "iPhone · Safari", "Story-Tail app", "Unknown device".
@@ -280,9 +280,13 @@ func toAccountView(row accountRow, now time.Time) accountView {
 	v.HasPassword, v.MfaOn = row.HasPassword, row.MfaEnrolled
 	if !row.HasPassword {
 		for _, p := range row.Providers {
-			if name, ok := providerName[p]; ok && p != "email" {
+			if name, ok := providerName[p]; ok {
 				v.SocialOnly = name
 				break
+			}
+			// A provider the app does not offer: the server still refuses a reset for it.
+			if p != "email" {
+				v.SocialOnly = "another account"
 			}
 		}
 	}

@@ -119,6 +119,31 @@ SELECT vault.create_secret('https://go.example/functions/v1/email-dispatch', 'em
 SELECT pg_temp.assert(public.email_dispatch_tick() IN ('idle', 'dispatched'),
     'email_dispatch_tick with a Go URL runs (idle when nothing is due, else dispatched)');
 
+-- 3b. Only an https:// address, or the documented local gateway, is ever given a secret.
+SELECT pg_temp.expect_raise(format('SELECT public.cron_bearer_for(%L, %L)', u, 't'),
+    'not an https:// address', 'no secret for ' || u)
+  FROM unnest(ARRAY[
+    'http://go.example/functions/v1/email-inbox',
+    'http://abcdefghij.supabase.co/functions/v1/email-inbox',
+    'http://kong:8000.go.example/functions/v1/email-inbox',
+    'http://kong.go.example:8000/functions/v1/email-inbox',
+    'ftp://go.example/x', 'go.example/functions/v1/x', 'https:///x', '']) u;
+INSERT INTO public.agent_alert_email (agent_id, kind, conversation_id)
+SELECT cv.agent_id, 'client_message', cv.id FROM public.conversation cv LIMIT 1
+ON CONFLICT DO NOTHING;
+INSERT INTO public.push_outbox (agent_id, conversation_id, latest_message_id, message_count, due_at, held)
+SELECT cv.agent_id, cv.id, m.id, 1, now() - interval '1 minute', false
+  FROM public.conversation cv JOIN public.message m ON m.conversation_id = cv.id LIMIT 1
+ON CONFLICT DO NOTHING;
+SELECT vault.create_secret('http://go.example/x', 'push_dispatch_function_url');
+SELECT vault.update_secret((SELECT id FROM vault.secrets WHERE name = n), 'http://go.example/x')
+  FROM unnest(ARRAY['email_inbox_function_url', 'email_dispatch_function_url', 'cruise_sync_function_url']) n;
+SELECT pg_temp.expect_raise(format('SELECT public.%I()', f), 'not an https:// address',
+    f || ' stops instead of answering dispatched')
+  FROM unnest(ARRAY['push_dispatch_tick', 'email_dispatch_tick', 'email_inbox_tick', 'cruise_sync_tick']) f;
+SELECT pg_temp.assert(NOT EXISTS (SELECT 1 FROM net.http_request_queue WHERE url LIKE 'http://go.example%'),
+    'nothing was queued for the refused address');
+
 -- 4. No API role.
 DO $$
 DECLARE r text;

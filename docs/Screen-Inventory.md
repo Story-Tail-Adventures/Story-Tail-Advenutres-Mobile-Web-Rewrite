@@ -76,7 +76,7 @@ These counts include states, modals, and confirmation screens that meaningfully 
 
 **Phase:** Most of this section is **Phase 2** per BRD Section 13.2 (self-guided search and lead generation). The two MVP-bound screens are 2.0.1 (App Subdomain Public Landing) and 2.0.7 (Footer Pages) — those exist from MVP because the app subdomain needs *some* unauthenticated front door and legal pages. Screens 2.0.2 through 2.0.6 (About / How It Works, Public Search Landing, Public Search Results, Public Property/Cruise/Tour Detail, Sign-up Gate) ship with the Phase 2 self-guided search release.
 
-The screens an unauthenticated visitor encounters before signing in or creating an account. These live in the app (https://storytailadventures.vercel.app) and complement — but do not replace — the marketing site at adventures.story-tail.com.
+The screens an unauthenticated visitor encounters before signing in or creating an account. These live in the app (at its own address, such as https://app.example.com) and complement — but do not replace — the marketing site at adventures.story-tail.com.
 
 **Note on scope:** The BRD explicitly puts replacing the marketing site at adventures.story-tail.com *out* of Phase 1. The public screens described here are the pre-auth entry surface for the app subdomain only. They should drive registration or visit-back to the marketing site, not duplicate it.
 
@@ -87,7 +87,7 @@ The screens an unauthenticated visitor encounters before signing in or creating 
 > **Amended September 2026, built as amended — the toggle.** It sits last in the bar, after the auth cluster, and that position is forced rather than chosen: exactly one `margin-left: auto` is ever active in this header (the hamburger carries one below `lg`, the auth cluster carries one from `lg`), and flexbox splits free space equally among multiple auto margins — so a toggle with its own would land in the middle of the bar. Below `md` the bar floats transparent over the hero photo on five routes, so the toggle takes a glass chip there and drops it when the bar goes solid at 768px. See Design-System §10.1 for why the control is here and not on a settings screen.
 
 #### 2.0.1 App Subdomain Public Landing
-**Purpose:** Greet anonymous visitors at the app's address (storytailadventures.vercel.app) and direct them into the right next action.
+**Purpose:** Greet anonymous visitors at the app's address (such as https://app.example.com) and direct them into the right next action.
 **Primary elements:** Brand hero (rotating destination imagery); single-sentence value prop ("Your Story-Tail Adventures portal — view trips, authorize payments, and explore your next adventure"; *amended 2026-10-16: "authorize payments" goes with §2.4, for example "view trips, stay close to your advisor, and explore your next adventure"*); "Sign in" CTA; "Create an account" CTA; "Take a quick tour" link; "Browse trip ideas" link (to Public Search Landing); footer with link to the marketing site and legal pages.
 **Key actions:** Sign in; register; browse anonymously; navigate to marketing site; tour.
 **Entry points:** Direct URL; marketing-site CTAs; email-footer links from Gyasi's outbound emails.
@@ -127,6 +127,13 @@ logo or link (Free-Travel-APIs §1.3.5), and the name is not a link because ther
 hotel detail page — the terminal action is a quote request. Five empty states, including
 §5's stale-data affordance when the response is served from cache and a budget-exhausted
 state that falls back to the curated catalog rather than erroring.
+
+**Search caps, ruled 2026-12-22.** Hotels mode runs at most 10 paid searches an hour for one
+visitor and 30 a day for the whole site, counting only searches the provider answered, and
+sends at most three times that many requests. Over the day's cap the page shows the
+budget-exhausted state, whose words fit a spent day and a spent month alike. Over the hour's cap it shows a sixth state, which says search will be
+ready again within the hour. Both keep Gyasi's picks and the way to message him. There is no
+cache, so the stale-data affordance above does not appear on the web.
 
 #### 2.0.5 Public Property / Cruise / Tour Detail
 **Purpose:** Full detail page for a search result, anonymously viewable.
@@ -235,14 +242,14 @@ from one network address gets a calm "Please try again a little later".
 
 #### 2.1.1 Login Screen
 **Purpose:** Authenticate a returning client.
-**Primary elements:** Story-Tail branded header; email field; password field; "Sign in" CTA; "Sign in with Google" and "Sign in with Apple" buttons; "Forgot password?" link; "Create an account" link; legal footer.
+**Primary elements:** Story-Tail branded header; email field; password field; "Sign in" CTA; "Sign in with Google" button (no Apple button: ruled out 2026-12-23, BRD §6.1); "Forgot password?" link; "Create an account" link; legal footer.
 **Key actions:** Sign in with credentials; sign in with social; navigate to registration or password reset.
 **Entry points:** App launch; logged-out web visit; deep link to an authenticated screen.
 **Related screens:** MFA Challenge, Dashboard, Forgot Password, Registration.
 
 #### 2.1.2 Registration / Sign Up Screen
 **Purpose:** Create a new client account.
-**Primary elements:** Story-Tail branded header; first name; last name; email; password (with strength meter); password confirmation; checkbox for terms of service and privacy policy; "Create account" CTA; "Sign up with Google" / "Sign up with Apple"; link to existing-account sign-in.
+**Primary elements:** Story-Tail branded header; first name; last name; email; password (with strength meter); password confirmation; checkbox for terms of service and privacy policy; "Create account" CTA; "Sign up with Google" (no Apple button: ruled out 2026-12-23, BRD §6.1); link to existing-account sign-in.
 **Key actions:** Submit registration; sign up via social provider; review terms.
 **Entry points:** Login screen "Create an account" link; marketing site CTAs; referral links from agent.
 **Related screens:** Email Verification, Welcome / First Login.
@@ -263,7 +270,9 @@ from one network address gets a calm "Please try again a little later".
 
 #### 2.1.5 Reset Password Screen
 **Purpose:** Set a new password from a reset link.
-**Primary elements:** New password field; confirm password; strength meter; "Update password" CTA.
+**Primary elements:** New password field; confirm password; strength meter; "Update password" CTA. A "Current password" field comes first when the visitor did not arrive by a reset link (see below).
+**Who may change it:** *(Ruled 2026-12-22.)* Setting a new password asks for the current password, unless the session came from a reset link. On the web the server decides that from the auth server's own record of how the session began, never from a cookie or the address bar. A reset link counts for ten minutes, for one change, and only in the session it opened; it still counts after the second factor. Any other signed-in session must type the current password, and nothing changes until it is right. After five wrong tries in fifteen minutes on one account, the form stops checking and points to the reset link.
+**No password yet, or forgotten:** the same form has an "Email me a reset link instead" button. It mails the link to the account's own address and keeps the person signed in, which is the way through for somebody who joined with Google or an invite. No signed-in screen links here today.
 **Key actions:** Set new password.
 **Entry points:** Tapping the reset link from email.
 **Related screens:** Login.
@@ -548,6 +557,10 @@ from one network address gets a calm "Please try again a little later".
 > changes the milestone. Only the advisor marks a payment paid (§3.6.5), once it is checked
 > with the supplier. The message is sent through `trip-message`, the same audited path as any
 > client message, so no new write path is added.
+> If the note does not send, the page says so: *"That didn't send. Try again in a moment, or
+> message Gyasi."* when the service is down, and *"That note didn't send. Please message your
+> advisor to let them know you've paid."* when it was refused (for example, a label with a long
+> number in it).
 
 #### 2.2.4 Itinerary Viewer (Day-by-Day)
 **Purpose:** Present the trip itinerary in the brand-aligned, day-by-day format.
@@ -721,6 +734,7 @@ from one network address gets a calm "Please try again a little later".
 **Phase note (2026-09-09):** this screen created a *lead* until BRD §6.5 was amended. It now
 writes a Trip directly, which means it is reachable only by a signed-in client — the sign-up
 gate (2.0.6) sits in front of it rather than beside it.
+**Limit (2026-12-22):** at most 5 requests an hour and 20 a day per client (BRD §6.5). Past it the form shows the server's sentence and keeps what was typed.
 **Primary elements:** Trip name (auto-suggested); destinations summary; dates; travelers; preferences notes; preferred contact method; budget confirmation; items to include from favorites; "Submit" CTA.
 **Key actions:** Review pre-filled context; add notes; submit.
 **Entry points:** Property Detail CTA; Favorites; Search Results "Request quote".
@@ -1257,7 +1271,8 @@ gate (2.0.6) sits in front of it rather than beside it.
 > would mean is "has a current session", which is what every row in the list already means.
 >
 > **The password section is conditional on `auth_provider = 'email'`.** The enum is
-> `('email','google','apple')`, so a Google or Apple account has no password: "Last changed
+> `('email','google','apple')` (`apple` is unused, see 2.5.8), and an account that signs in
+> through a provider has no password: "Last changed
 > 14 March" is a fabrication for them and "Change password" leads nowhere. Those accounts get
 > a "How you sign in" card pointing at Connected Accounts instead. This is the same hole
 > 2.5.10 closes by confirming with a typed email rather than a password — it has to be closed
@@ -1277,20 +1292,21 @@ gate (2.0.6) sits in front of it rather than beside it.
 
 #### 2.5.8 Connected Accounts
 **Purpose:** Manage social login linkages.
-**Primary elements:** Google account link state; Apple account link state; connect/disconnect actions.
+**Primary elements:** Google account link state; connect/disconnect actions.
 **Key actions:** Connect; disconnect.
 **Entry points:** Account Overview, Security Settings.
 **Related screens:** Login.
 
-> **This spec is already correct and should stay as written — Google and Apple only.**
-> `auth_provider` is `ENUM ('email','google','apple')` and `web/lib/auth/providers.ts` carries
-> the same two. The desktop artboard adds a Facebook row marked "Not connected · available",
-> which is not a provider we have and reads as one call away; it is dropped, and this line is
-> the authority.
+> **Amended 2026-12-23: Google only.** Gyasi ruled that Sign in with Apple will not be added, so
+> the Apple row is gone and this line is the authority. `auth_provider` keeps its `apple` value,
+> unused (Data-Model §5.1). If a stored account ever carries it, the screens still draw, and say
+> "another account" rather than naming a provider we do not offer. The desktop artboard also
+> adds a Facebook row marked "Not connected · available", which is not a provider we have and
+> reads as one call away; it is dropped too.
 >
 > **The real hazard here is a permanent lockout, and the screen must refuse it server-side.**
-> Disconnecting the last identity on an account with no password (`auth_provider` google or
-> apple) leaves no way back in. The refusal belongs in an Edge Function, not in a disabled
+> Disconnecting the last identity on an account with no password (any `auth_provider` other
+> than `email`) leaves no way back in. The refusal belongs in an Edge Function, not in a disabled
 > button and not in a reliance on GoTrue's own guard. This is the same OAuth-shaped gap 2.5.7
 > closes on the password card and 2.5.10 closes on its confirmation field — three screens,
 > one assumption to stop making.
@@ -1358,8 +1374,8 @@ gate (2.0.6) sits in front of it rather than beside it.
 
 > **Amended 2026-09-10.** Three changes, one of which is a blocker on building the screen.
 >
-> **Confirmation is a typed email address, not a password re-entry.** `auth_provider` is
-> `('email','google','apple')`, so a Google or Apple account has no password and the password
+> **Confirmation is a typed email address, not a password re-entry.** An account that signs in
+> through a provider (Google; Apple was ruled out 2026-12-23) has no password, and the password
 > field is a wall those accounts cannot pass. Typing your own address works for every account
 > shape, and the server pairs it with a recent-auth check on the first-factor timestamp.
 >
@@ -3408,7 +3424,7 @@ These tools let the agent help less-technical clients with login issues.
 >   is spent only when a person presses it (a server action calling `verifyOtp`), never on a
 >   GET, because mail scanners open every link and would use it up first (review 2026-10-16).
 >   Admin-made links are not PKCE, so `/auth/callback` cannot finish them. **Reset is
->   hidden for a client whose only sign-in is Google or Apple** ("Signs in with Google");
+>   hidden for a client whose only sign-in is Google** ("Signs in with Google");
 >   magic link still works for them.
 > - **3.9.4 Verify email**: requires a written note of how the advisor confirmed it (at least
 >   20 characters), kept in the audit row, which is written before GoTrue is called. Refused
@@ -3716,6 +3732,10 @@ Preferences (3.12.3).
 >   sent to the web. A web notification already answered elsewhere is the advisor's to swipe.
 > - **An archived advisor is told nothing**, as they can read nothing.
 > - **A card number a client types** shows in a notification as "•••• 4242" only.
+> - **A refused card number is never drawn back (web).** When a message, internal note,
+>   automatic reply (§3.12) or lead note (§2.0.12, §3.8) does not send and holds what looks like
+>   a card number, the page comes back with a kind note and that box empty. Any other draft that
+>   does not send stays in the box.
 >
 > **Built (Android, Stage 3b PR 2).** FCM carries only the thread id and a count; the phone
 > reads the name, trip and first line over its own session (fetch on receipt), and falls back
@@ -3784,6 +3804,10 @@ Preferences (3.12.3).
 >   hole reads as a broken number (the same rule as §3.2.1's dropped deltas).
 > - **Every report's Export downloads that report's own table as CSV**, for the period on
 >   screen, and writes an `audit_event` row. It does not jump to the Export Center.
+> - **A download starts only from one of our own pages** (amended 2026-12-22, this section and
+>   §3.7.2): the Export buttons and the Export Center's form. A typed address, a bookmark or a
+>   link in an email gets a short note that points to the Export button, and nothing is
+>   exported or recorded.
 > - **Trip-grain reports count the advisor's own trips, not archived ones**; the
 >   ledger-grain ones follow the ledger. Money is USD only (BRD §3), so no report scopes or
 >   labels by currency beyond the one code.

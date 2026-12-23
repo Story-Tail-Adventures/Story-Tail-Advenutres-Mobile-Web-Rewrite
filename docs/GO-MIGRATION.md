@@ -124,7 +124,7 @@ All settled by Gyasi on 2026-11-06.
 ### 4.1 Layout
 
 ```
-webgo/
+web/
   cmd/server/          main.go: config, pages, mux, http.Server
   cmd/gen-kotlin/      writes GeneratedPublicContent.kt (replaces export-public-content.mts)
   assets/              css, js modules, fonts, icons, brand art (go:embed, hashed names, 4.8)
@@ -148,7 +148,7 @@ webgo/
     handlers/          one package per page area (public, auth, client, onboarding, agent),
                        each with Specs and Mount, sharing handlers.Deps
     shell/             the layouts and their fill helpers; the role and onboarding decisions
-    static/            serves webgo/assets under content-hashed names
+    static/            serves web/assets under content-hashed names
     web/               render with cache headers, flash, forms, function results to copy
   go.mod
 ```
@@ -169,7 +169,7 @@ webgo/
 | FCM | Standard library (`crypto/rsa` RS256 token) | Today's `fcm.ts` already builds the token by hand |
 
 The local toolchain must be Go 1.27.3 or newer (GO-2026-6809 in `crypto/x509` hits 1.27.2).
-`webgo/go.mod` pins `toolchain go1.27.3`.
+`web/go.mod` pins `toolchain go1.27.5`.
 
 ### 4.3 Request flow
 
@@ -389,7 +389,7 @@ blocking in `<head>`, so no hash is needed), `frame-ancestors 'none'`.
 `web/content/public/*.ts` (trips, islands, cruise lines, four legal documents, claims, FAQs)
 feeds `GeneratedPublicContent.kt` today.
 
-1. Move the content to JSON under `webgo/internal/content/`.
+1. Move the content to JSON under `web/internal/content/`.
 2. Go embeds it into typed structs.
 3. `go run ./cmd/gen-kotlin` writes the Kotlin file.
 4. **Before switching CI, prove the Go generator writes a byte-identical
@@ -553,7 +553,7 @@ ported, and goes away with the Deno functions (5.10):
 | `hotel-search` | Web hotel search moved into the web app itself in PR #48 (`web/lib/public/hotels.ts` calls SerpApi directly, one call and one key); mobile never called it. The Go web pages port that web module, not this function. Its `_shared/hotels/*` code and 37 Deno tests retire with it. | 2026-11-06 |
 
 **Track B status (2026-11-07).** All 34 names are accounted for: 33 run in Go behind the gate
-their Deno original had (`webgo/internal/api/ported.go`: user, open, cron or in-process), and
+their Deno original had (`web/internal/api/ported.go`: user, open, cron or in-process), and
 `hotel-search` is retired with no caller (above). Each ported function has Go table tests and a
 differential test against its Deno original (`webgo/internal/api/difftest`), and every security-
 relevant area had an independent review with its proven findings fixed. Delivered as stacked
@@ -590,7 +590,8 @@ not delete what is already deployed, so step 4 is needed.
 
 ## 6. Hosting on Render
 
-- `render.yaml`: `runtime: go`, `rootDir: webgo`, `buildCommand: go build -o app ./cmd/server`,
+- `render.yaml`: `runtime: go`, `rootDir: web`,
+  `buildCommand: go build -trimpath -ldflags "-s -w" -o app ./cmd/server`,
   `startCommand: ./app`, `healthCheckPath: /healthz`, `region: virginia`, `plan: starter`,
   `autoDeploy: false`.
 - `deploy.yml` keeps deploying by `commitId` and keeps its guards, and its dry run builds Go.
@@ -599,9 +600,17 @@ not delete what is already deployed, so step 4 is needed.
   the smoke test checks `SITE_URL`. `RENDER_API_KEY` needs only services Read, deployment
   information Read and run deployments Run.
 - **Env**: `SITE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `INQUIRY_EMAIL`,
-  `AUTH_GOOGLE_ENABLED`, `AUTH_APPLE_ENABLED`, `HOTEL_SEARCH_ENABLED`, `SERPAPI_API_KEY`, plus
+  `AUTH_GOOGLE_ENABLED` (its Apple twin was removed 2026-12-23), `HOTEL_SEARCH_ENABLED`, `SERPAPI_API_KEY`, plus
   each function's secrets as its area is ported (5.7), `SUPABASE_SERVICE_ROLE_KEY` and
   `STA_CRON_SECRET`.
+  Added 2026-12-22: in production the server also refuses to start unless each Supabase key has
+  one of its slot's two shapes: a three-part token whose role is `anon` (or `service_role`), or
+  the `sb_publishable_` (or `sb_secret_`) prefix with at least 20 characters after it. Swapped
+  keys, one key in both slots, cut-off keys and placeholder text are all refused. So is a
+  `STA_CRON_SECRET` with spaces or angle brackets, fewer than 8 different characters, one short
+  pattern over and over, placeholder words, or the same value as another setting; and
+  `STA_ENV=development` on Render. A startup error names the variable and the shape wanted, never
+  the value.
 - **Client address**: port `web/lib/client-address.ts` exactly (prefer `cf-connecting-ip`, then
   the left-most `x-forwarded-for`). Run the forged-header test from `docs/RENDER-MIGRATION.md`
   §5.1 before any traffic. Once lead-message runs in Go, the address is read directly, and the
@@ -629,7 +638,7 @@ not delete what is already deployed, so step 4 is needed.
 | Nothing | Playwright smoke suite for the JS modules and sign-in + MFA |
 | Nothing | Screenshot parity per route (4.8) |
 
-CI gets a `webgo` job: `gofmt -l`, `go vet`, staticcheck, `go test -race ./...`, govulncheck and
+CI gets a `web` job: `gofmt -l`, `go vet`, staticcheck, `go test -race ./...`, govulncheck and
 `go build`. Every job in `ci.yml` gates deploys, so this one does too.
 
 ---
@@ -793,7 +802,7 @@ It can move, and this was verified rather than assumed on 2026-11-25: `webgo/cmd
 writes the same file, and run against the committed one it reproduced it **byte for byte** —
 69,974 bytes, identical SHA-256. So Phase 6 changes that job's command to
 
-    go run ./cmd/gen-kotlin        # from webgo/
+    go run ./cmd/gen-kotlin        # from web/
 
 and keeps its `git diff --exit-code` guard exactly as it is. Do not fold this job into the list
 of checks that die with the Web job: it is the only thing standing between a content edit and

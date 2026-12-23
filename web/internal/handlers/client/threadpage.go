@@ -79,7 +79,7 @@ func (a *area) mountThread(rt *gate.Router) error {
 	show := func(w http.ResponseWriter, r *http.Request, v visitor, tripID string, status int, draft, sendError string) {
 		// The read happens BEFORE the page is built, so a trip that is not there and a read
 		// that failed each get their own document rather than a half-filled one.
-		view, found, err := a.loadTripThread(r.Context(), v.AccessToken, tripID)
+		view, found, err := a.loadTripThread(r.Context(), v, tripID)
 		d := tmpl.New()
 		switch {
 		case err != nil:
@@ -104,7 +104,7 @@ func (a *area) mountThread(rt *gate.Router) error {
 		d.Remove("not-found")
 		d.Remove("read-error")
 		d.Keep("body")
-		a.fillThread(d, r, v, view, draft, sendError)
+		a.fillThread(d, view, draft, sendError)
 		a.render(w, r, v, d, status)
 	}
 
@@ -173,6 +173,8 @@ func (a *area) mountThread(rt *gate.Router) error {
 			if out.Status == http.StatusServiceUnavailable {
 				msg = ThreadMessages.SendFailed
 			}
+			// A card number is the one thing that does not ride back.
+			msg = web.RefusedDraft(msg, ThreadMessages.SendFailed, &body)
 			show(w, r, v, tripID, out.Status, body, msg)
 		default:
 			web.SeeOther(w, r, "/trips/"+tripID+"/messages")
@@ -270,7 +272,7 @@ func threadRows(view *TripThreadView, now time.Time) []threadRow {
 	return rows
 }
 
-func (a *area) fillThread(d *page.Doc, r *http.Request, v visitor, view *TripThreadView, draft, sendError string) {
+func (a *area) fillThread(d *page.Doc, view *TripThreadView, draft, sendError string) {
 	tripHref := "/trips/" + view.TripID
 	d.URL("back", "href", tripHref)
 	d.Attr("back", "aria-label", threadBack)
@@ -278,7 +280,7 @@ func (a *area) fillThread(d *page.Doc, r *http.Request, v visitor, view *TripThr
 	d.Text("open-trip-label", ThreadMessages.OpenTrip)
 	d.Attr("open-trip", "aria-label", ThreadMessages.OpenTrip)
 
-	card := a.loadAdvisorCard(r.Context(), v.AccessToken)
+	card := view.Advisor
 	if card != nil && card.AvatarURL != "" {
 		d.URL("head-photo", "src", card.AvatarURL)
 		d.Remove("head-initials")

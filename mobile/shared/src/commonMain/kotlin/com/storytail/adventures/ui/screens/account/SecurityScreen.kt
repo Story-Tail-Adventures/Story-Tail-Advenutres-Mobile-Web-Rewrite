@@ -38,7 +38,7 @@ import com.storytail.adventures.ui.theme.PillShape
  *
  * DEPARTURES, per the Screen Inventory note at 2.5.7:
  *
- *  · THE PASSWORD PANEL IS CONDITIONAL ON `auth_provider = 'email'`. A Google or Apple
+ *  · THE PASSWORD PANEL IS CONDITIONAL ON `auth_provider = 'email'`. A Google
  *    account has no password: "Last changed 14 March" would be a fabrication and "Change
  *    password" would lead nowhere. Those accounts get a "How you sign in" card instead.
  *  · THE SESSIONS LIST IS DISABLED, not rendered empty. `session` is a shadow table that
@@ -137,7 +137,7 @@ fun SecurityScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        noPasswordBody(providerName ?: "your provider"),
+                        noPasswordBody(providerName.orEmpty()),
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )

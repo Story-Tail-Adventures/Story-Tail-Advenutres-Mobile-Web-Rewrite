@@ -75,6 +75,19 @@ supabase/.env
 *.pem
 *.key
 
+# Signing keys and service files for the phone releases and push. This repo is public, and
+# push protection does not know most of these shapes, so a stray `git add -A` must not reach
+# them.
+*.jks
+*.keystore
+*.p8
+*.p12
+key.properties
+keystore.properties
+GoogleService-Info.plist
+*service-account*.json
+*firebase-adminsdk*.json
+
 # === Vercel ===
 # `vercel link` / `vercel pull` write org and project ids to .vercel/project.json, and
 # `vercel pull` drops .env.production.local — every production value in plaintext — beside
@@ -142,3 +155,5 @@ __pycache__/
 # `go build ./cmd/server` from web/ drops a ~28MB binary here. CI builds to /dev/null, but a
 # local build does not, and nothing else in the repo is named like a stray binary.
 web/server
+# The same binary under the name render.yaml and the deploy dry run give it.
+/web/app

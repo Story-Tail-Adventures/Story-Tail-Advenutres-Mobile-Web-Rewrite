@@ -27,11 +27,14 @@ type Client struct {
 	http    *http.Client
 }
 
+// Timeout is how long one call to Supabase may take.
+const Timeout = 15 * time.Second
+
 // New returns a client for the project at baseURL (SUPABASE_URL). A nil hc gets a client with
 // a timeout; never pass http.DefaultClient, which has none.
 func New(baseURL, anonKey string, hc *http.Client) *Client {
 	if hc == nil {
-		hc = &http.Client{Timeout: 15 * time.Second}
+		hc = &http.Client{Timeout: Timeout}
 	}
 	// Never follow a redirect: it would copy the apikey and the visitor's bearer token to
 	// whatever host the Location names.
@@ -222,6 +225,39 @@ type Claims struct {
 	Sub string `json:"sub"`
 	Exp int64  `json:"exp"`
 	AAL string `json:"aal"` // "aal1" or "aal2"
+	// SessionID names the GoTrue session. It stays the same when the token is refreshed.
+	SessionID string `json:"session_id"`
+	AMR       AMR    `json:"amr"`
+}
+
+// AMR is the "amr" claim: how the session was authenticated, each with its time. GoTrue writes
+// objects ({"method":"recovery","timestamp":1766400000}).
+type AMR []AMREntry
+
+// AMREntry is one method, such as "password", "oauth", "recovery" or "totp".
+type AMREntry struct {
+	Method string
+	At     time.Time
+}
+
+// UnmarshalJSON keeps the entries it understands and skips the rest (a token hook may write
+// plain strings), so an odd entry never costs the caller the other claims.
+func (a *AMR) UnmarshalJSON(raw []byte) error {
+	*a = nil
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	for _, e := range entries {
+		var v struct {
+			Method    string `json:"method"`
+			Timestamp int64  `json:"timestamp"`
+		}
+		if json.Unmarshal(e, &v) == nil && v.Method != "" && v.Timestamp > 0 {
+			*a = append(*a, AMREntry{Method: v.Method, At: time.Unix(v.Timestamp, 0)})
+		}
+	}
+	return nil
 }
 
 // ReadClaims decodes an access token's payload WITHOUT checking its signature. Only read

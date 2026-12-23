@@ -129,6 +129,9 @@ func resolveSignedInNext(next string) string {
 	return resolved
 }
 
+// browserView turns a path into what a browser would make of it (see SafeNext).
+var browserView = strings.NewReplacer("\t", "", "\n", "", "\r", "", `\`, "/")
+
 // SafeNext allows only same-origin relative paths, so a ?next= cannot be an open redirect.
 // It ports web/lib/safe-next.ts: a startsWith("/") && !startsWith("//") check is not
 // enough, because browsers read "/\evil.com" as http://evil.com/. Resolving against a fixed
@@ -139,7 +142,7 @@ func SafeNext(raw, fallback string) string {
 	}
 	// Browsers drop tabs and newlines inside a URL and read a backslash as a slash; Go's
 	// parser does neither, so apply the browser's view first and then check the result.
-	cleaned := strings.NewReplacer("\t", "", "\n", "", "\r", "", `\`, "/").Replace(raw)
+	cleaned := browserView.Replace(raw)
 	if strings.HasPrefix(cleaned, "//") {
 		// Scheme-relative in a browser's eyes ("//evil.com", "///evil.com", "/\evil.com"),
 		// however Go's parser reads it.

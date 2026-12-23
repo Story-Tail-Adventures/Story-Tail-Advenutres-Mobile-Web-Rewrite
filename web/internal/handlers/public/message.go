@@ -383,6 +383,7 @@ func (s *site) messagePost(tmpl *page.Template) http.HandlerFunc {
 			}
 		}
 
+		v.Error = web.RefusedDraft(v.Error, messageUnavailable, &v.Values.Message, &v.Values.Phone)
 		d := tmpl.New()
 		s.fillMessage(d, v)
 		web.Render(w, s.Log, d, status, web.Private)

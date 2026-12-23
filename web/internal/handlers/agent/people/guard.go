@@ -3,7 +3,6 @@ package people
 import (
 	"cmp"
 	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,7 +12,6 @@ import (
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/page"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/shell"
-	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/web"
 )
 
@@ -24,8 +22,8 @@ import (
 //  2. shell.LoadStatus + shell.AgentDecision: a null status or a client goes to /dashboard,
 //     an admin gets the "no access" state inside the shell;
 //  3. shell.AgentMFARedirect: an advisor below aal2 finishes signing in first;
-//  4. the advisor's own platform_user row for the avatar's initials and the time zone every
-//     date on these screens is read in (agentIdentity).
+//  4. the avatar's initials and the time zone every date on these screens is read in
+//     (agentIdentity), from the row step 2 already read.
 
 // visit is one request's advisor, after the checks.
 type visit struct {
@@ -57,21 +55,6 @@ type app struct {
 	templateNotFound *page.Template
 }
 
-type identityRow struct {
-	DisplayName *string `json:"display_name"`
-	TimeZone    *string `json:"time_zone"`
-}
-
-// loadIdentity reads the advisor's own row, under RLS. A failed read falls back as Next's
-// does (no name, Chicago): the greeting is wrong for a moment rather than the page missing.
-func loadIdentity(ctx context.Context, sb *supa.Client, token string, log *slog.Logger) identity {
-	row, _, err := supa.MaybeOne[identityRow](ctx, sb, token, "platform_user", supa.Q().Select("display_name,time_zone"))
-	if err != nil {
-		log.Warn("agent identity read failed", "err", err)
-	}
-	return identity{DisplayName: str(row.DisplayName), TimeZone: cmp.Or(str(row.TimeZone), defaultTimeZone)}
-}
-
 // guard runs the layout's checks. ok is false when it has already answered: a redirect, the
 // no-access page, or an outage.
 func (a *app) guard(w http.ResponseWriter, r *http.Request) (v visit, ok bool) {
@@ -95,7 +78,7 @@ func (a *app) guard(w http.ResponseWriter, r *http.Request) (v visit, ok bool) {
 		web.SeeOther(w, r, to)
 		return v, false
 	}
-	me := loadIdentity(r.Context(), a.d.Supa, st.AccessToken, a.d.Log)
+	me := identity{DisplayName: status.DisplayName, TimeZone: cmp.Or(status.TimeZone, defaultTimeZone)}
 	return visit{st: st, me: me, initials: shell.AgentInitials(me.DisplayName)}, true
 }
 

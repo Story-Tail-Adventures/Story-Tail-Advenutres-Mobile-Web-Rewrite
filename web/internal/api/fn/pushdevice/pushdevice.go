@@ -52,6 +52,9 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The status came with the caller's row, before the body was read, and the sender decides
+	// how long a body takes. Forget it, so requireAgent asks now.
+	c.AgentStatus = ""
 	requireAgent := func() error {
 		_, err := guard.RequireAgentID(r.Context(), d.DB, c)
 		return err

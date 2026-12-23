@@ -1037,7 +1037,7 @@ export interface paths {
          *
          *     `reset`, `magic_link` and `invite` email the client a one-time sign-in link. The link
          *     and its token are NEVER in the response. At most 3 of these per client per hour,
-         *     together (`capped`). A reset is refused for a Google- or Apple-only sign-in; an invite
+         *     together (`capped`). A reset is refused for a Google-only sign-in; an invite
          *     is refused while the client has a sign-in that is verified or was not made by an
          *     invite, is archived, shares its email with another live record, or has no email.
          *
@@ -3408,7 +3408,19 @@ export interface operations {
                     "application/json": components["schemas"]["SendTripMessageResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /**
+             * @description The request failed validation. A `body` that looks like it holds a payment card
+             *     number is refused and never stored (CLAUDE.md rule 1); `detail` is the sentence to
+             *     show the person. An attachment id that is not a uuid is refused too.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -3590,7 +3602,19 @@ export interface operations {
                     "application/json": components["schemas"]["AgentSendMessageResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /**
+             * @description The request failed validation. For `send`, a `body` that looks like it holds a
+             *     payment card number is refused and never stored, an internal note included
+             *     (CLAUDE.md rule 1); `detail` is the sentence to show the advisor.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -3729,7 +3753,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description An `edit` of a companion who is not on the caller's list ("That companion is not on your list."). */
+            /** @description An `edit` or a `remove` of a companion who is not on the caller's list ("That companion is not on your list."). */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3877,6 +3901,19 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             /** @description The caller has no client record. `detail` is "No client record for this account." */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description The client has sent 5 requests in the last hour or 20 in the last 24 hours (BRD
+             *     §6.5). Nothing was made. `detail` is the sentence to show. A repeat of a `tripId`
+             *     that already went in is the 400 above instead, whatever the count.
+             */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4079,7 +4116,19 @@ export interface operations {
                     "application/json": components["schemas"]["AgentSettingsResponse"];
                 };
             };
-            400: components["responses"]["BadRequest"];
+            /**
+             * @description The request failed validation. For `save_time_off`, an automatic reply that
+             *     looks like it holds a payment card number is refused and never stored (CLAUDE.md
+             *     rule 1); `detail` is the sentence to show the advisor.
+             */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

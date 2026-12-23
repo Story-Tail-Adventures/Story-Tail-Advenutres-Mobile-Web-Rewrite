@@ -50,6 +50,12 @@ func Render(w http.ResponseWriter, log *slog.Logger, d *page.Doc, status int, ca
 		Error(w, http.StatusInternalServerError)
 		return
 	}
+	Write(w, log, body, status, cache)
+}
+
+// Write writes a page that is already drawn, under Render's rules. body is only read, so many
+// requests may write the same one.
+func Write(w http.ResponseWriter, log *slog.Logger, body []byte, status int, cache Cache) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	switch {

@@ -181,11 +181,11 @@ The final section is **Open Questions** — areas where the model is intentional
 | `email` | `citext` | No | PII | Unique. Citext = case-insensitive |
 | `email_verified_at` | `timestamptz` | Yes | Internal | Null until verified |
 | `password_hash` | `text` | Yes | Tokenized | Null when social-only login |
-| `auth_provider` | `text` | No | Internal | `email`, `google`, `apple` |
+| `auth_provider` | `text` | No | Internal | `email`, `google`, `apple`. `apple` is unused: Sign in with Apple was ruled out 2026-12-23 (BRD §6.1), and the value stays because Postgres cannot drop one from an enum without rebuilding the type |
 | `auth_provider_id` | `text` | Yes | Internal | OAuth subject ID where applicable |
 | `mfa_required` | `boolean` | No | Internal | `true` for all Agent accounts. Enforced by role, not by reading this column: agent Edge Functions (`requireAgentId`) and `current_agent_id()` require an `aal2` session (Tech-Recommendations §7) |
 | `mfa_enrolled_at` | `timestamptz` | Yes | Internal | Null until MFA setup completes |
-| `locked_at` | `timestamptz` | Yes | Internal | Non-null when account is locked. Written only by the `account-admin` Edge Function (Screen 3.9.5), together with a GoTrue ban; `requireUser` refuses a locked account |
+| `locked_at` | `timestamptz` | Yes | Internal | Non-null when account is locked. Written only by the `account-admin` Edge Function (Screen 3.9.5), together with a GoTrue ban; `requireUser` refuses a locked account. Row security refuses it too: `current_platform_user()` returns nothing while this is set, so a token issued before the lock reads no client data. Only the account's own `account` and `platform_user` rows stay readable |
 | `locked_reason` | `text` | Yes | Internal | Free text from agent or system. Required on lock; never granted to the client |
 | `last_login_at` | `timestamptz` | Yes | Internal | Set by the `auth.sessions` INSERT trigger (§5.5) |
 | `created_at` | `timestamptz` | No | Public | — |
@@ -234,10 +234,10 @@ shadow something GoTrue already maintains (`auth.users.encrypted_password`,
 3. `name` / `full_name`, split on the first space
 4. the placeholders `New` / `Traveler`
 
-Branch 2 exists because without it every Google and Apple sign-up created
+Branch 2 exists because without it every social sign-up created
 `client.first_name = 'New'` — not just in the greeting but in the CRM row, on the trip, and
 as the "agent's spelling" that adoption preserves. Branch 4 stays reachable regardless:
-Apple sends name claims on the first authorization only and nothing on later ones.
+a provider can send no name claims at all.
 
 **A CONFIRMED sign-up adopts an existing Client; sign-up itself never does.** The agent
 routinely creates a Client record — and starts planning a trip against it — before the
@@ -306,7 +306,7 @@ CREATE TABLE account (
     email           citext NOT NULL,
     email_verified_at timestamptz,
     password_hash   text,
-    auth_provider   text NOT NULL CHECK (auth_provider IN ('email','google','apple')),
+    auth_provider   text NOT NULL CHECK (auth_provider IN ('email','google','apple')), -- 'apple' is unused since 2026-12-23
     auth_provider_id text,
     mfa_required    boolean NOT NULL DEFAULT false,
     mfa_enrolled_at timestamptz,
@@ -344,6 +344,7 @@ data class Account(
 )
 // passwordHash is intentionally not exposed in the shared model — backend-only.
 
+// APPLE mirrors the Postgres enum and is never offered (ruled out 2026-12-23, BRD §6.1).
 @Serializable
 enum class AuthProvider { EMAIL, GOOGLE, APPLE }
 ```
@@ -885,6 +886,14 @@ enough to read over the phone (`STA-7HX2J9`), which makes it low-entropy, so red
 must be rate limited per account and per IP, and a redemption attempt — successful or not
 — writes an `audit_event`.
 
+Redeeming is several writes, not one transaction, so it can stop partway. A
+`client_invite.redeem_started` row is written before anything changes and
+`client_invite.redeemed` last. A started row with no redeemed row for the same invite is an
+unfinished redemption, and entering the same code again from the same account picks up where it
+stopped. When something fails, a `client_invite.redeem_unfinished` row says where things were
+left, if the database can still take it. Rows moved to the invited Client before a failure stay
+there until that retry; moving everything in one SQL transaction is open.
+
 Redemption is only ever performed by an Edge Function running as the service role. It
 rewrites `platform_user.client_id`, which changes what an account can see, so it is a
 mutation on the `client` blast radius and rule 3 applies in full.
@@ -990,7 +999,7 @@ the old `time_off_blocks` blob, so overlap is a constraint and not a hope.
 | `ends_on` | `date` | No | Internal | Last day away (inclusive). `ends_on >= starts_on` |
 | `label` | `text` | Yes | Internal | "Family trip". At most 80 characters |
 | `auto_reply_enabled` | `boolean` | No | Internal | Default false. Answers the first client message in each thread once per block (§12.12) |
-| `auto_reply_text` | `text` | Yes | Internal | At most 600 characters; required when enabled. Merge field `{{return_date}}` |
+| `auto_reply_text` | `text` | Yes | Internal | At most 600 characters; required when enabled. Merge field `{{return_date}}`. Refused if it holds a card number (§18.1a) |
 | `created_at` | `timestamptz` | No | Public | — |
 | `updated_at` | `timestamptz` | No | Public | — |
 
@@ -2299,7 +2308,7 @@ so a bot learns nothing, and write nothing.
 | `conversation_id` | `uuid` | No | Public | FK → Conversation |
 | `sender_user_id` | `uuid` | No | Public | FK → User |
 | `sender_role` | `user_role` enum | No | Public | Denormalized for fast filtering |
-| `body` | `text` | No | PII | Plain or markdown |
+| `body` | `text` | No | PII | Plain or markdown. Refused if it holds a card number; an emailed reply has it masked before it is stored (§18.1a, with what that does not catch) |
 | `is_internal_note` | `boolean` | No | Internal | If true, only agent sees |
 | `is_auto_reply` | `boolean` | No | Public | §3.12.2 (PR 2). True for an out-of-office automatic reply (§12.12). Sent as the advisor (`sender_role = 'agent'`), shown tagged "Automatic reply" on both sides, granted to the client. Never counts as the advisor having answered: the reply-owed clock (`agent_threads_for_current_agent`) skips it |
 | `read_by_other_at` | `timestamptz` | Yes | Internal | Read receipts |
@@ -3460,7 +3469,7 @@ Consolidated enum reference. Each enum is defined as a Postgres `CREATE TYPE` an
 | Enum | Values | Used By |
 |---|---|---|
 | `user_role` | `client`, `agent`, `admin` | User, AuditEvent, Message |
-| `auth_provider` | `email`, `google`, `apple` | Account |
+| `auth_provider` | `email`, `google`, `apple` (unused since 2026-12-23, kept because Postgres cannot drop an enum value cheaply) | Account |
 | `mfa_kind` | `totp`, `sms`, `backup_codes` | MfaDevice |
 | `auth_event_type` | `login_attempt`, `login_success`, `login_failure`, `password_reset_request`, `password_reset_complete`, `mfa_challenge_issued`, `mfa_challenge_success`, `mfa_challenge_failure`, `account_locked`, `account_unlocked`, `session_revoked` | AuthEvent |
 | `client_status` | `active`, `archived`, `merged_into` | Client |
@@ -3507,9 +3516,8 @@ This section is the load-bearing security guidance for the model. It applies in 
 > **outside PCI scope**, which is stronger than the SAQ A posture this section used to
 > describe. Clients pay suppliers on the supplier's own site, through a pay link on the
 > payment milestone (§9.5). The "never store a card number" rule stays as a hard rule, now
-> wider: never accept, store, log or display one. Where a card number arrives anyway (a
-> client pastes one into a message), every copy that leaves the thread is masked as §12.7
-> and §12.8 describe. The
+> wider: never accept, store, log or display one. A message that
+> holds a card number is refused, and never stored (§18.1a, ruled 2026-12-22). The
 > subsections below are amended to match; where old text survives, it is marked superseded.
 
 ### 18.1 What Lives Where
@@ -3518,7 +3526,7 @@ This section is the load-bearing security guidance for the model. It applies in 
 
 | Data | Location | Notes |
 |---|---|---|
-| Card number (PAN), CVC, expiry | **Nowhere in this app** | The client types card details only on the supplier's own site (or a Travefy invoice). No field asks for one and no screen shows one. The one gap we cannot close: a client can paste a number into a message, and that message keeps what they typed. Every push and email copy masks it to the last four (§12.7, §12.8) |
+| Card number (PAN), CVC, expiry | **Nowhere in this app** | The client types card details only on the supplier's own site (or a Travefy invoice). No field asks for one and no screen shows one. A message holding one is refused before it is stored; one that arrives by email is masked to its last four before it is stored (§18.1a) |
 | Card brand, last 4 | **Nowhere in this app** | There is no stored card to describe |
 | Pay link (`payment_milestone.pay_url`) | Our database | Not cardholder data. Advisor-written, audited on every change (§9.5) |
 | Supplier payment confirmation (`payment_milestone.paid_reference`) | Our database | Refused if it looks like a card number (§9.5) |
@@ -3556,12 +3564,53 @@ masker that copies a client's words out of a thread find a card number the same 
   replace each span with `•••• ` and its last four digits, keeping the text around it. From each
   start the longest valid span is masked, and the search goes on after it.
 
+> **DECIDED 2026-12-22: a message that holds a card number is refused, never stored.** Until
+> now the thread kept what the sender typed and only the copies (push, email, notification)
+> were masked. Now, wherever a person is writing, the server says no before anything is written
+> and explains what to do instead: take the number out and send it again, because the advisor
+> never asks for one and payment happens on the supplier's own page. This covers a traveler's
+> message, the advisor's message and internal note, and the words of an automatic reply (they
+> become a message, §12.12). It is a 400 whose `detail` is the sentence the person reads. The
+> API sends back that sentence and nothing else; what happens to the words still in the box is
+> up to the page or the phone.
+>
+> **An emailed reply is the one exception.** Nobody is at a form to ask again, so `email-inbox`
+> masks the number to its last four and stores the masked words (§12.10).
+>
+> The maskers stay. They still cover a message stored before this rule, and any writer added
+> later that forgets the guard.
+
+**Messages are refused by a stricter rule (2026-12-22).** The rule above errs toward hiding more,
+which is right for a masker. It is too loose for refusing a whole message: by chance it fits one
+13 digit ticket number in ten, and more dates and phone numbers than that. So a message, an internal
+note and an automatic reply are refused only when a span the rule above could find also:
+
+- starts like a real card brand and is as long as that brand's numbers: Visa `4` (16 or 19),
+  Mastercard `51` to `55` and `2221` to `2720` (16), Amex `34` and `37` (15), Discover `6011`,
+  `644` to `649` and `65` (16 to 19), Diners `300` to `305`, `36`, `38` and `39` (14 to 19), JCB
+  `3528` to `3589` (16 to 19), UnionPay `62` (16 to 19); and
+- is written the way a card is: in one piece, or in groups of 4-4-4-4 (with a last group of 1 to
+  3 for a longer number), 4-6-5 or 4-6-4.
+
+Every span is tried, not only the longest, so an expiry date typed after the number does not hide
+it. Everything the strict rule refuses, the loose rule would have masked. The strict rule lives in
+Go only (`carddigits.LooksLikePaymentCard`); it has no SQL or Kotlin twin yet. Leads, pay links and
+every masker stay on the loose rule.
+
+**What neither rule sees.** A number with its groups split by a line break, a tab, a slash or an
+invisible character, or typed in full-width digits, is neither refused nor masked. That includes an
+emailed reply where the mail program wrapped the line in the middle of the number: it is stored as
+it came. Closing this means changing the separators in SQL, Go and Kotlin together, and is open.
+
 | Where | Refuses or masks | Code |
 |---|---|---|
 | `payment_milestone` pay link, confirmation, note | Refuses | SQL `public.text_has_card_digits`; Edge `hasCardNumber` (`_shared/cardDigits.ts`, via `payLink.ts`); web `looksLikeCardNumber` (`lib/trips/payLink.ts`) |
 | `lead_message.body`, `lead.phone`, `lead.close_note` (§11, 2026-10-21) | Refuses | SQL CHECKs on `public.text_has_card_digits`; Edge `hasCardNumber` in `_shared/lead.ts`. A message box open to anyone is where a card number is most likely to be pasted, and nothing has been stored yet, so refusing keeps it out entirely |
+| `message.body` from a traveler (`trip-message`) and from the advisor, internal notes included (`agent-message`) (§12.2, 2026-12-22) | Refuses, by the strict rule | Go `carddigits.LooksLikePaymentCard`, via `tripmessage` and `message.ReadMessageBody` |
+| `agent_time_off.auto_reply_text` (§12.12, 2026-12-22) | Refuses, by the strict rule | Go `carddigits.LooksLikePaymentCard`, via `agentsettings.ReadAutoReply` |
+| `message.body` from an emailed reply (§12.10) | Masks, before it is stored, when the number is on one line | Go `carddigits.MaskCardNumbers` in `emailinbox` |
 | Web push and FCM message body (§12.7) | Masks | `maskCardNumbers` in `_shared/cardDigits.ts`, re-exported by `push.ts` |
-| Email outbox body and subject, inbound reply text (§12.8) | Masks | the same `maskCardNumbers` (`email.ts`, `email-inbox`) |
+| Email outbox body and subject (§12.8) | Masks | the same `maskCardNumbers` (`email.ts`) |
 | Phone notification text | Masks | `maskCardNumbers` in mobile `domain/agent/AgentNotifications.kt` |
 
 A number that fails Luhn (a long supplier reference, or a card typed with a wrong digit) is
@@ -3897,6 +3946,12 @@ The Supabase CLI also generates TypeScript types from the database schema (`supa
 > Phase 6). The Go code uses hand-written structs next to each caller, with every `*_cents`
 > field an `int64`, never decoded through `any`.
 
+**New objects in `public` start closed** (since 2026-12-22). A new function, table or sequence has
+no rights for `anon` or `authenticated` until its migration grants them, and `service_role` keeps
+its access. Row security has no default: each new table still needs `ENABLE ROW LEVEL SECURITY`.
+`supabase/tests/public_schema_closed_by_default.sql` lists every function `authenticated` may run
+and fails on one that is not on the list, or on a table with row security off.
+
 ### 22.2 Phasing the Schema
 
 Phase 1 migrations create:
@@ -3922,6 +3977,32 @@ Three rules for changes once data exists:
 ### 22.4 Enum Evolution
 
 Postgres enums can be extended with `ALTER TYPE ... ADD VALUE`, but only one value at a time and it can't be done inside a transaction in older Postgres versions. For frequently-evolving lookup-style values (`document_kind`, `event_type`), the model uses CHECK-constrained text instead of true enums; for stable values (`trip_status`, `user_role`), it uses real enums.
+
+### 22.5 Foreign Key Indexes
+
+Postgres does not index a foreign key by itself. Without one, deleting or merging a parent row
+reads the whole child table. These were added on 2026-12-22, on top of each entity's **Indexes:**
+line, and are named `<table>_<column>_fk`. A nullable column is indexed only where it is not null.
+
+| Table | Columns |
+|---|---|
+| `client_note` | `client_id` |
+| `itinerary_activity` | `itinerary_day_id`, `component_id` |
+| `message` | `sender_user_id` |
+| `trip_component` | `supplier_id` |
+| `commission` | `component_id`, `import_id` |
+| `document` | `owner_user_id` |
+| `travel_document` | `companion_id`, `document_id` |
+| `testimonial` | `trip_id` |
+| `push_outbox` | `conversation_id`, `latest_message_id`, `lead_id`, `trip_id` |
+| `email_outbox` | `client_user_id`, `conversation_id`, `latest_message_id` |
+| `email_token` | `client_user_id`, `conversation_id` |
+| `agent_alert_email` | `conversation_id`, `lead_id`, `trip_id` |
+| `agent_auto_reply` | `conversation_id`, `message_id` |
+| `inbound_email` | `message_id` |
+
+Keys left without an index, and why, are listed in migration `20261222175240`. Index a new foreign
+key on any table that grows; `supabase/tests/foreign_key_indexes.sql` holds the list above.
 
 ---
 
@@ -4400,7 +4481,8 @@ half of why a 401 went unnoticed for weeks.
 
 **Deliberately not a verdict log.** A raise rolls its own transaction back, so anything
 `cruise_sync_watchdog()` wrote about a FAILURE would vanish — the one case worth recording.
-The cron log is the record; this table only makes the reply findable. Rows older than 90
+The cron log is the record, and it is kept for 14 days (`cron_run_log_purge()`, daily); this
+table only makes the reply findable. Rows older than 90
 days are pruned on the watchdog's healthy path.
 
 **Absence is the signal.** A tick that raised on a malformed secret, or no-opped because the

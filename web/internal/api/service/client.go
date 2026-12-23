@@ -32,12 +32,15 @@ type Client struct {
 	http *http.Client
 }
 
+// Timeout is how long one call to Supabase may take.
+const Timeout = 30 * time.Second
+
 // New returns a service client. A nil hc gets one with a 30-second timeout. Either way it
 // never follows a redirect, which would copy the service key to whatever host a Location
 // header names.
 func New(baseURL, serviceRoleKey string, hc *http.Client) *Client {
 	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
+		hc = &http.Client{Timeout: Timeout}
 	}
 	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{base: strings.TrimRight(baseURL, "/"), key: serviceRoleKey, http: hc}

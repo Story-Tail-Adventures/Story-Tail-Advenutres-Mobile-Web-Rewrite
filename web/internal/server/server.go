@@ -95,7 +95,8 @@ func New(cfg config.Config, pagesFS, assetsFS fs.FS, log *slog.Logger) (http.Han
 		return nil, fmt.Errorf("loading pages: %w", err)
 	}
 
-	sc := supa.New(cfg.SupabaseURL, cfg.SupabaseAnonKey, nil)
+	transport := supabaseTransport()
+	sc := supa.New(cfg.SupabaseURL, cfg.SupabaseAnonKey, &http.Client{Timeout: supa.Timeout, Transport: transport})
 	// Secure everywhere but a local http:// server, where browsers would drop the cookie.
 	secure := cfg.Env == config.Production || strings.HasPrefix(cfg.SiteURL, "https://")
 	sessions := session.NewManager(sc, secure, log)
@@ -116,6 +117,7 @@ func New(cfg config.Config, pagesFS, assetsFS fs.FS, log *slog.Logger) (http.Han
 		SearchToken:    cfg.HotelSearchToken,
 		ServiceRoleKey: cfg.SupabaseServiceRoleKey,
 		CronSecret:     cfg.CronSecret,
+		Transport:      transport,
 	}, nil, log)
 	rt.Public("/functions/v1/{name}", registry)
 
@@ -174,6 +176,9 @@ func securityHeaders(next http.Handler, production bool) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		// Our own pages load our files from this same origin, and a browser client calling
+		// /functions/v1 from ALLOWED_ORIGIN uses CORS, which this header leaves alone.
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if production {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}

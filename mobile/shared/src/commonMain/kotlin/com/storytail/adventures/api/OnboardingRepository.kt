@@ -74,9 +74,8 @@ interface OnboardingRepository {
      * The name to greet somebody by on Screen 2.1m.9, or null.
      *
      * `handle_new_user()` falls back to the literal 'New' when a sign-up carried no name at
-     * all — a social provider that sends no name claims, which Apple does on every
-     * authorization after the first. Greeting somebody as "New" is worse than greeting them
-     * as nobody in particular, so the placeholder is treated as absent.
+     * all, for instance from a social provider that sends no name claims.
+     * Greeting somebody as "New" is worse than greeting them as nobody in particular, so the placeholder is treated as absent.
      *
      * Prefers `preferred_name`: if a traveler has told Gyasi they go by something, the
      * welcome screen is where that should show up.

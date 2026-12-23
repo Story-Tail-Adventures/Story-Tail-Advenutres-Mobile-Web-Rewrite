@@ -14,8 +14,10 @@
 // EDIT IS A FULL REPLACE, unlike onboarding-profile: the form shows every field at once, so a
 // field arriving empty means the traveler cleared it. A partial body blanks what it omits.
 //
-// REMOVE ARCHIVES (Data-Model §20.1), and is the same 200 whether the row was theirs, was
-// already archived, or never existed: a different answer would confirm a guessed uuid.
+// REMOVE ARCHIVES (Data-Model §20.1). An id that is not on their list is a 404, the same
+// answer for somebody else's row and for no row, so a guessed uuid is never confirmed. One they
+// already removed is a 200 again. Each removal leaves one audit row: a retry after the row was
+// archived but not recorded writes the missing one.
 //
 // AUDITED although rule 3 does not name the table: a companion's details belong to a THIRD
 // PARTY who has no account. Field names only, never values.
@@ -33,6 +35,7 @@ import (
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/guard"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/keylock"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/audit"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
@@ -253,7 +256,7 @@ func saveCompanion(ctx context.Context, db *service.Client, clientID string, bod
 			// The same answer for somebody else's row and no row: telling them apart would
 			// confirm a guessed uuid is real.
 			if len(updated) == 0 {
-				return struct{}{}, problem.NotFound("That companion is not on your list.")
+				return struct{}{}, notOnList()
 			}
 			return struct{}{}, nil
 		}
@@ -280,19 +283,56 @@ func saveCompanion(ctx context.Context, db *service.Client, clientID string, bod
 	return id, nil
 }
 
-// removeCompanion archives; idempotent and the same 200 whatever the id named.
+// notOnList is the one answer for somebody else's companion and for no companion at all.
+func notOnList() error { return problem.NotFound("That companion is not on your list.") }
+
+// removing makes one client's removals take turns, so two clicks cannot both find the audit row
+// missing. Within one running copy of the server, like every keylock.
+var removing keylock.Set
+
+// removeCompanion archives a companion on this client's list and leaves exactly one audit row.
 func removeCompanion(ctx context.Context, db *service.Client, clientID, id string, c *caller.Context, now string) error {
-	_, err := audit.With(ctx, db, c, audit.Spec{
+	unlock, err := removing.Lock(ctx, clientID)
+	if err != nil {
+		return fmt.Errorf("companion removal gave up waiting: %w", err)
+	}
+	defer unlock()
+
+	var row struct {
+		ArchivedAt *string `json:"archived_at"`
+	}
+	found, err := db.From("companion").Select("id, archived_at").Eq("id", id).Eq("client_id", clientID).MaybeSingle(ctx, &row)
+	if err != nil {
+		return fmt.Errorf("companion lookup failed: %w", err)
+	}
+	if !found {
+		return notOnList()
+	}
+
+	changed := false
+	if row.ArchivedAt == nil {
+		var archived []struct {
+			ID string `json:"id"`
+		}
+		if err := db.From("companion").Eq("id", id).Eq("client_id", clientID).Is("archived_at", nil).
+			Select("id").Update(ctx, js.O("archived_at", now), &archived); err != nil {
+			return fmt.Errorf("companion archive failed: %w", err)
+		}
+		changed = len(archived) > 0
+	}
+	metadata := js.O("source", "onboarding-companions")
+	if !changed {
+		// Archived before this request: a second click, or a retry after the audit row failed.
+		recorded, err := guard.AuditExists(ctx, db, "companion.archived", "companion", id)
+		if err != nil || recorded {
+			return err
+		}
+		metadata = metadata.Set("recorded_late", true)
+	}
+	return audit.Write(ctx, db, c, audit.Spec{
 		EventType:    "companion.archived",
 		TargetEntity: "companion",
 		TargetID:     id,
-		Metadata:     js.O("source", "onboarding-companions"),
-	}, func() (struct{}, error) {
-		if err := db.From("companion").Eq("id", id).Eq("client_id", clientID).Is("archived_at", nil).
-			Update(ctx, js.O("archived_at", now), nil); err != nil {
-			return struct{}{}, fmt.Errorf("companion archive failed: %w", err)
-		}
-		return struct{}{}, nil
+		Metadata:     metadata,
 	})
-	return err
 }

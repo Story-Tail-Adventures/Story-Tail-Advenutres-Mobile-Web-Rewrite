@@ -66,6 +66,10 @@ type State struct {
 	// Together they give the gate's assurance (none / required / satisfied).
 	AAL2      bool
 	HasFactor bool
+	// SessionID and AMR are the token's session_id and amr claims: which GoTrue session this
+	// is, and how it began.
+	SessionID string
+	AMR       supa.AMR
 	// Unavailable: GoTrue could not be reached, so nobody knows. Not the same as signed out:
 	// the cookie is kept and the flag is left alone.
 	Unavailable bool
@@ -173,6 +177,8 @@ func (m *Manager) Load(w http.ResponseWriter, r *http.Request) State {
 		AccessToken: tok.AccessToken,
 		AAL2:        claims.AAL == "aal2",
 		HasFactor:   user.HasVerifiedFactor(),
+		SessionID:   claims.SessionID,
+		AMR:         claims.AMR,
 	}
 }
 
@@ -273,7 +279,11 @@ type ctxKey struct{}
 
 // WithState stores a request's session state for its handler.
 func WithState(ctx context.Context, s State) context.Context {
-	return context.WithValue(ctx, ctxKey{}, s)
+	ctx = context.WithValue(ctx, ctxKey{}, s)
+	if s.SignedIn {
+		ctx = context.WithValue(ctx, answersKey{}, &answers{at: time.Now()})
+	}
+	return ctx
 }
 
 // From returns the state the gate stored, so a handler never calls GoTrue a second time.

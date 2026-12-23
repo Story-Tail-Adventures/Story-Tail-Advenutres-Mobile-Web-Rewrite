@@ -24,8 +24,8 @@ import (
 // a provider.
 //
 // The provider travels in the URL (it is not personal data); the address never does, and an
-// unknown provider is a 404 rather than a guess: "link Google" and "link Apple" are different
-// promises, and this page asks for a password on the strength of the one it names.
+// unknown provider is a 404 rather than a guess: this page asks for a password on the strength
+// of the provider it names, so it only ever names one the app offers.
 
 var linkSpec = page.Spec{
 	File:   "auth/link-account.html",
@@ -99,7 +99,7 @@ func (a *area) mountLink(rt *gate.Router) error {
 			web.SeeOther(w, r, "/dashboard")
 			return
 		}
-		a.keepVerifier(w, p)
+		a.Sessions.KeepVerifier(w, p)
 		w.Header().Set("Cache-Control", web.NoStore)
 		http.Redirect(w, r, target, http.StatusSeeOther)
 	}))

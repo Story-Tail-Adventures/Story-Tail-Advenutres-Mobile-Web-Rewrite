@@ -324,7 +324,6 @@ fun App() {
                     // Social sign-in stays disabled until the OAuth clients exist and
                     // supabase/config.toml carries the [auth.external.*] blocks.
                     googleEnabled = false,
-                    appleEnabled = false,
                 )
             }
 
@@ -470,7 +469,6 @@ fun App() {
                     onSubmit = viewModel::submit,
                     onSignIn = viewModel::onSignIn,
                     googleEnabled = false,
-                    appleEnabled = false,
                 )
             }
 
@@ -560,7 +558,15 @@ fun App() {
                             // has no stack under this screen, and the gate moves them on.
                             MfaSetupEvent.Done -> if (!required) nav.pop()
                             MfaSetupEvent.Cancelled ->
-                                if (required) scope.launch { repo.signOut() } else nav.pop()
+                                if (required) {
+                                    // An advisor, so this phone's notifications stop too.
+                                    scope.launch {
+                                        push.turnOffHere()
+                                        repo.signOut()
+                                    }
+                                } else {
+                                    nav.pop()
+                                }
                         }
                     }
                 }
@@ -579,6 +585,7 @@ fun App() {
             AppRoute.MfaChallenge -> {
                 val viewModel = viewModel { MfaChallengeViewModel(repo) }
                 val state by viewModel.state.collectAsState()
+                val scope = rememberCoroutineScope()
 
                 LaunchedEffect(viewModel) {
                     viewModel.events.collect { event ->
@@ -596,7 +603,13 @@ fun App() {
                     state = state,
                     onCodeChange = viewModel::onCodeChange,
                     onSubmit = viewModel::verify,
-                    onSignOut = viewModel::onSignOut,
+                    // Notifications stop first, as they do from the More tab's Sign out.
+                    onSignOut = {
+                        scope.launch {
+                            push.turnOffHere()
+                            viewModel.onSignOut()
+                        }
+                    },
                 )
             }
         }

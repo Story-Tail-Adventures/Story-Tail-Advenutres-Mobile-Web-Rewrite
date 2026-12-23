@@ -9,6 +9,7 @@ import com.storytail.adventures.domain.messages.inboxTitle
 import com.storytail.adventures.domain.trip.AdvisorCard
 import com.storytail.adventures.domain.trip.MessageSender
 import com.storytail.adventures.domain.trip.parseAdvisorCard
+import com.storytail.adventures.domain.trip.signedDocumentUrl
 import com.storytail.adventures.domain.uuidV7
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.exceptions.RestException
@@ -21,6 +22,9 @@ import io.ktor.client.request.url
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.daysUntil
 import kotlinx.serialization.SerialName
@@ -483,7 +487,46 @@ class SupabaseTripRepository(
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun dashboard(today: LocalDate): DashboardSnapshot? {
+    /**
+     * The latest message needs nothing from the trips, and the payment and the itinerary need
+     * nothing from each other, so each pair is read together. [read] turns a failure into null
+     * inside its own `async`, so one failed read still hides only itself.
+     */
+    override suspend fun dashboard(today: LocalDate): DashboardSnapshot? = coroutineScope {
+        val latestMessage = async {
+            val conversation = read {
+                client.postgrest.from("conversation")
+                    .select(
+                        Columns.list(
+                            "id", "trip_id", "last_message_preview", "last_message_at",
+                            "client_unread_count",
+                        ),
+                    ) {
+                        order("last_message_at", Order.DESCENDING)
+                        limit(1)
+                    }
+                    .decodeList<ConversationRow>()
+            }?.firstOrNull()
+
+            // Who spoke last. `conversation` denormalises the preview but not the sender, so
+            // this is one more round trip — worth it, because without it the card
+            // misattributes the traveler's own words to their advisor.
+            val lastSender = conversation?.last_message_preview?.let {
+                read {
+                    client.postgrest.from("message")
+                        .select(Columns.list("sender_role")) {
+                            filter { eq("conversation_id", conversation.id) }
+                            order("created_at", Order.DESCENDING)
+                            limit(1)
+                        }
+                        .decodeList<SenderRow>()
+                        .firstOrNull()
+                        ?.sender_role
+                }
+            }
+            conversation to lastSender
+        }
+
         val trips = read {
             client.postgrest.from("trip")
                 .select(
@@ -496,7 +539,11 @@ class SupabaseTripRepository(
                     order("start_date", Order.ASCENDING, nullsFirst = false)
                 }
                 .decodeList<TripRow>()
-        } ?: return null
+        } ?: run {
+            // Fails closed, and there is no screen left for the other read to serve.
+            coroutineContext.cancelChildren()
+            return@coroutineScope null
+        }
 
         // The hero: the soonest trip that has not finished. `in_progress` outranks `booked`
         // because somebody already travelling should see THAT trip, not the next one.
@@ -508,7 +555,7 @@ class SupabaseTripRepository(
         var nextUnpaidDue: LocalDate? = null
 
         if (upcomingRow != null) {
-            val milestones = read {
+            val milestonesRead = async { read {
                 client.postgrest.from("payment_milestone")
                     .select(
                         Columns.list(
@@ -524,8 +571,20 @@ class SupabaseTripRepository(
                         order("order_index", Order.ASCENDING)
                     }
                     .decodeList<MilestoneRow>()
-            }
-            val next = milestones?.firstOrNull()
+            } }
+            // `published_at` is the access boundary, not just a flag: an unpublished
+            // itinerary is invisible to this session entirely, so a row coming back at all
+            // means it is readable.
+            val itineraryRead = async { read {
+                client.postgrest.from("itinerary")
+                    .select(Columns.list("id", "published_at")) {
+                        filter { eq("trip_id", upcomingRow.id) }
+                        limit(1)
+                    }
+                    .decodeList<ItineraryRow>()
+            } }
+
+            val next = milestonesRead.await()?.firstOrNull()
             if (next != null) {
                 nextUnpaidDue = next.due_date?.let(::parseDate)
                 nextPayment = NextPayment(
@@ -540,52 +599,12 @@ class SupabaseTripRepository(
                 )
             }
 
-            // `published_at` is the access boundary, not just a flag: an unpublished
-            // itinerary is invisible to this session entirely, so a row coming back at all
-            // means it is readable.
-            val itinerary = read {
-                client.postgrest.from("itinerary")
-                    .select(Columns.list("id", "published_at")) {
-                        filter { eq("trip_id", upcomingRow.id) }
-                        limit(1)
-                    }
-                    .decodeList<ItineraryRow>()
-            }
-            itineraryReady = itinerary?.firstOrNull()?.published_at != null
+            itineraryReady = itineraryRead.await()?.firstOrNull()?.published_at != null
         }
 
-        val conversation = read {
-            client.postgrest.from("conversation")
-                .select(
-                    Columns.list(
-                        "id", "trip_id", "last_message_preview", "last_message_at",
-                        "client_unread_count",
-                    ),
-                ) {
-                    order("last_message_at", Order.DESCENDING)
-                    limit(1)
-                }
-                .decodeList<ConversationRow>()
-        }?.firstOrNull()
+        val (conversation, lastSender) = latestMessage.await()
 
-        // Who spoke last. `conversation` denormalises the preview but not the sender, so
-        // this is one more round trip — worth it, because without it the card
-        // misattributes the traveler's own words to their advisor.
-        val lastSender = conversation?.last_message_preview?.let {
-            read {
-                client.postgrest.from("message")
-                    .select(Columns.list("sender_role")) {
-                        filter { eq("conversation_id", conversation.id) }
-                        order("created_at", Order.DESCENDING)
-                        limit(1)
-                    }
-                    .decodeList<SenderRow>()
-                    .firstOrNull()
-                    ?.sender_role
-            }
-        }
-
-        return DashboardSnapshot(
+        DashboardSnapshot(
             upcoming = upcomingRow?.toSummary(today, nextUnpaidDue),
             inPlanning = trips
                 .filter { it.status == "inquiry" || it.status == "proposal" }
@@ -674,8 +693,13 @@ class SupabaseTripRepository(
         )
     }
 
-    override suspend fun tripDetail(tripId: String, today: LocalDate): TripDetailSnapshot? {
-        val row = read {
+    /**
+     * Every read here is keyed by the trip id alone, so all of them go at once; only the day
+     * count waits, for the itinerary's id. Somebody else's trip id gets nothing from any of
+     * them (row security scopes each), and no trip row still answers null.
+     */
+    override suspend fun tripDetail(tripId: String, today: LocalDate): TripDetailSnapshot? = coroutineScope {
+        val tripRead = async { read {
             client.postgrest.from("trip")
                 .select(
                     Columns.list(
@@ -689,9 +713,9 @@ class SupabaseTripRepository(
                 }
                 .decodeList<TripDetailRow>()
                 .firstOrNull()
-        } ?: return null
+        } }
 
-        val itinerary = read {
+        val itineraryRead = async { read {
             client.postgrest.from("itinerary")
                 .select(Columns.list("id", "intro_note", "closing_note", "published_at")) {
                     filter { eq("trip_id", tripId) }
@@ -699,9 +723,9 @@ class SupabaseTripRepository(
                 }
                 .decodeList<ItineraryDetailRow>()
                 .firstOrNull()
-        }
+        } }
 
-        val milestones = read {
+        val milestonesRead = async { read {
             client.postgrest.from("payment_milestone")
                 .select(
                     Columns.list(
@@ -713,34 +737,21 @@ class SupabaseTripRepository(
                     order("order_index", Order.ASCENDING)
                 }
                 .decodeList<MilestoneDetailRow>()
-        }.orEmpty().map {
-            PaymentMilestoneView(
-                id = it.id,
-                kind = it.kind,
-                label = it.label,
-                amountCents = it.amount_cents,
-                paidCents = it.paid_cents,
-                currency = it.currency,
-                dueDate = it.due_date?.let(::parseDate),
-                status = it.status,
-                payUrl = it.pay_url,
-                paidReference = it.paid_reference,
-            )
-        }
+        } }
 
-        val components = read {
+        val componentsRead = async { read {
             client.postgrest.from("trip_component")
                 .select(Columns.list("id")) { filter { eq("trip_id", tripId) } }
                 .decodeList<IdOnlyRow>()
-        }.orEmpty()
+        } }
 
-        val documents = read {
+        val documentsRead = async { read {
             client.postgrest.from("document")
                 .select(Columns.list("id")) { filter { eq("trip_id", tripId) } }
                 .decodeList<IdOnlyRow>()
-        }.orEmpty()
+        } }
 
-        val conversation = read {
+        val conversationRead = async { read {
             client.postgrest.from("conversation")
                 .select(Columns.list("id", "client_unread_count")) {
                     filter { eq("trip_id", tripId) }
@@ -748,7 +759,13 @@ class SupabaseTripRepository(
                 }
                 .decodeList<ConversationCountRow>()
                 .firstOrNull()
+        } }
+
+        val row = tripRead.await() ?: run {
+            coroutineContext.cancelChildren()
+            return@coroutineScope null
         }
+        val itinerary = itineraryRead.await()
 
         // Days are counted only when the itinerary is readable at all. An unpublished one is
         // invisible to this session, so a count from it is always zero and would imply
@@ -762,9 +779,27 @@ class SupabaseTripRepository(
             }.orEmpty().size
         }
 
+        val milestones = milestonesRead.await().orEmpty().map {
+            PaymentMilestoneView(
+                id = it.id,
+                kind = it.kind,
+                label = it.label,
+                amountCents = it.amount_cents,
+                paidCents = it.paid_cents,
+                currency = it.currency,
+                dueDate = it.due_date?.let(::parseDate),
+                status = it.status,
+                payUrl = it.pay_url,
+                paidReference = it.paid_reference,
+            )
+        }
+        val components = componentsRead.await().orEmpty()
+        val documents = documentsRead.await().orEmpty()
+        val conversation = conversationRead.await()
+
         val nextUnpaid = milestones.firstOrNull { it.status != "paid" && it.status != "waived" }
 
-        return TripDetailSnapshot(
+        TripDetailSnapshot(
             trip = row.toSummary(today, nextUnpaid?.dueDate),
             cancellationReason = row.cancellation_reason,
             refundStatus = row.refund_status,
@@ -1210,10 +1245,12 @@ class SupabaseTripRepository(
 
         // The function returns a PATH, not an absolute URL — Storage signs against the origin
         // it sees from inside its own container (`http://kong:8000` locally), which resolves
-        // nowhere on a phone. See toStoragePath in supabase/functions/_shared/trip.ts. This
-        // build already knows the right origin, so it does the joining.
+        // nowhere on a phone. See ToStoragePath in web/internal/domain/trip/trip.go. This
+        // build already knows the right origin, so it does the joining, once the path has
+        // been checked.
+        val url = signedDocumentUrl(body.path, SupabaseConfig.URL) ?: return SignedDocument.Failed
         return SignedDocument.Ok(
-            url = SupabaseConfig.URL.trimEnd('/') + body.path,
+            url = url,
             filename = body.filename,
             mimeType = body.mimeType,
         )
@@ -1678,11 +1715,10 @@ private data class NameRow(
     val preferred_name: String? = null,
 ) {
     /**
-     * `handle_new_user()` falls back to the literal 'New' when a sign-up carried no name —
-     * a social provider that sends no name claims, which Apple does after the first
-     * authorization. Greeting somebody as "New" is worse than greeting them as nobody in
-     * particular, so the placeholder is treated as absent. Same call as
-     * OnboardingRepository's greetableName.
+     * `handle_new_user()` falls back to the literal 'New' when a sign-up carried no name,
+     * for instance from a social provider that sends no name claims. Greeting
+     * somebody as "New" is worse than greeting them as nobody in particular, so the
+     * placeholder is treated as absent. Same call as OnboardingRepository's greetableName.
      */
     fun greetable(): String? =
         (preferred_name?.takeIf { it.isNotBlank() } ?: first_name?.takeIf { it.isNotBlank() })
