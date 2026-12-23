@@ -27,7 +27,7 @@ import (
 // Inventory §2.1.5). For a session a reset link opened, the form works as it always has, for ten
 // minutes and one change (recovery.go). Any other session sees one more field, "Current
 // password", and nothing changes until that password is right. Somebody who has forgotten it, or
-// who only signs in with Google or Apple, has a reset link mailed from the same page.
+// who only signs in with Google, has a reset link mailed from the same page.
 //
 // A login that signs in by email and has no password yet has nothing to be asked for: the page
 // is then "Choose your password" (first_password.go), where the link that proved the mailbox

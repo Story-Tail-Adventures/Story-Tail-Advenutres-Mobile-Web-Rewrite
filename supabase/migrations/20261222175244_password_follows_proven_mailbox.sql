@@ -290,7 +290,7 @@ $$;
 
 COMMENT ON FUNCTION public.my_login_needs_password() IS
     'True when the caller''s own login signs in by email and has no password. Takes no argument, '
-    'so it answers about nobody else. False for a Google or Apple only login. Screen 2.1.5.';
+    'so it answers about nobody else. False for a Google only login. Screen 2.1.5.';
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 6. The logins that already exist, once

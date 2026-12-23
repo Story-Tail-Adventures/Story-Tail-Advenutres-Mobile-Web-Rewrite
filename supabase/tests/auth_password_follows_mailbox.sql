@@ -154,13 +154,13 @@ SELECT pg_temp.assert(
     AND (SELECT coalesce(encrypted_password, '') = '' FROM auth.users
           WHERE id = '0c01a000-0000-7000-8000-0000000000b5'),
     'a Google sign-in with a NULL password is linked');
-SELECT pg_temp.signup('0c01a000-0000-7000-8000-0000000000b6', 'social.empty@example.com', '', 'apple');
+SELECT pg_temp.signup('0c01a000-0000-7000-8000-0000000000b6', 'social.empty@example.com', '', 'google');
 SELECT pg_temp.confirm('0c01a000-0000-7000-8000-0000000000b6');
 SELECT pg_temp.assert(
     pg_temp.client_of('0c01a000-0000-7000-8000-0000000000b6') = '0c01a000-0000-7000-8000-0000000000a5'
     AND (SELECT encrypted_password = '' FROM auth.users
           WHERE id = '0c01a000-0000-7000-8000-0000000000b6'),
-    'an Apple sign-in with an empty password is linked');
+    'a Google sign-in with an empty password is linked');
 
 -- ── An advisor's invite: bound, accepted, and the password set on acceptance stays ─
 

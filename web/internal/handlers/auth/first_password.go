@@ -47,7 +47,7 @@ func (a *area) needsFirstPassword(r *http.Request, accessToken string) bool {
 }
 
 // afterLink is where a link that has just opened a session sends the person: to choose a
-// password when the login has none, or on to next. Somebody who came in with Google or Apple is
+// password when the login has none, or on to next. Somebody who came in with Google is
 // already signed in the way they chose, so they are not asked.
 func (a *area) afterLink(r *http.Request, tok supa.Tokens, next string) string {
 	if next == resetPath || strings.HasPrefix(next, resetPath+"?") {
