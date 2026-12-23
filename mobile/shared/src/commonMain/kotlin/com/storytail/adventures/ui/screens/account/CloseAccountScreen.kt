@@ -45,8 +45,8 @@ import com.storytail.adventures.ui.theme.PillShape
  * confirmation, and the screen deserves its own Back for the same reason §2.2.9 is a route.
  *
  * DEPARTURES, per the Screen Inventory note at 2.5.10:
- *  · Confirmation is a TYPED EMAIL, not a password re-entry. `auth_provider` is
- *    ('email','google','apple'), so a Google or Apple account has no password and the
+ *  · Confirmation is a TYPED EMAIL, not a password re-entry. An account that
+ *    signs in through a provider (Google) has no password, and the
  *    artboard's password field is a wall those accounts cannot pass.
  *  · NO "within 30 days". Data-Model §18.5 describes that window and nothing implements it —
  *    no migration, no pg_cron entry, no function. A dated retention promise on a legal screen

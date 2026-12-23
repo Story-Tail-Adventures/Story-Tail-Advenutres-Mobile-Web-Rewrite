@@ -79,7 +79,7 @@ func TestGoodProduction(t *testing.T) {
 	if !c.HotelSearchEnabled {
 		t.Error("hotel search should default to on")
 	}
-	if c.GoogleAuthEnabled || c.AppleAuthEnabled {
+	if c.GoogleAuthEnabled {
 		t.Error("OAuth should default to off")
 	}
 }
@@ -155,18 +155,23 @@ func TestDevelopmentRefusesHalfASupabase(t *testing.T) {
 
 func TestFlags(t *testing.T) {
 	c, err := Load(env(with(goodProd,
-		"AUTH_GOOGLE_ENABLED", "true", "AUTH_APPLE_ENABLED", "TRUE", "HOTEL_SEARCH_ENABLED", "false")))
+		"AUTH_GOOGLE_ENABLED", "true", "HOTEL_SEARCH_ENABLED", "false")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !c.GoogleAuthEnabled {
 		t.Error(`AUTH_GOOGLE_ENABLED="true" not read`)
 	}
-	if c.AppleAuthEnabled {
-		t.Error(`only the exact string "true" turns a provider on, as in env.ts`)
-	}
 	if c.HotelSearchEnabled {
 		t.Error(`HOTEL_SEARCH_ENABLED="false" did not turn search off`)
+	}
+
+	c, err = Load(env(with(goodProd, "AUTH_GOOGLE_ENABLED", "TRUE")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.GoogleAuthEnabled {
+		t.Error(`only the exact string "true" turns a provider on, as in env.ts`)
 	}
 
 	c, err = Load(env(with(goodProd, "HOTEL_SEARCH_ENABLED", "FALSE")))

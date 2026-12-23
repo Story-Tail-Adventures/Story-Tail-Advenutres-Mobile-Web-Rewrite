@@ -186,7 +186,6 @@ const (
 // The OAuth providers' sign-in hosts, the second hop of a social sign-in's redirect chain.
 var providerOrigin = map[string]string{
 	"google": "https://accounts.google.com",
-	"apple":  "https://appleid.apple.com",
 }
 
 // allowFormRedirects widens THIS response's form-action for a page whose form legitimately
@@ -220,13 +219,10 @@ func (a *area) allowFormRedirects(w http.ResponseWriter, providers ...string) {
 
 // enabledProviders lists the providers whose buttons are live.
 func (a *area) enabledProviders() []string {
-	var out []string
-	for _, p := range []string{"google", "apple"} {
-		if a.providerEnabled(p) {
-			out = append(out, p)
-		}
+	if a.providerEnabled("google") {
+		return []string{"google"}
 	}
-	return out
+	return nil
 }
 
 // callbackURL is the absolute /auth/callback address an emailed or OAuth link comes back to,

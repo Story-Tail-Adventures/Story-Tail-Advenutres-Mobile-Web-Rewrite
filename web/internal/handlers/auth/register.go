@@ -25,7 +25,7 @@ var registerSpec = page.Spec{
 	File:   "auth/register.html",
 	Layout: shell.Auth,
 	Slots: slots(
-		[]string{"confirm", "confirm-email", "form", "next", "oauth-next", "google-on", "google-off", "apple-on", "apple-off"},
+		[]string{"confirm", "confirm-email", "form", "next", "oauth-next", "google-on", "google-off"},
 		formSlots("form"),
 		fieldSlots("first-name", false), fieldSlots("last-name", false), fieldSlots("email", false),
 		fieldSlots("password", true), fieldSlots("confirm-password", false), fieldSlots("terms", false),
@@ -59,7 +59,7 @@ func (a *area) mountRegister(rt *gate.Router) error {
 		d.Keep("form")
 		d.Attr("next", "value", s.next)
 		d.Attr("oauth-next", "value", s.next)
-		fillSocial(d, a.Config.GoogleAuthEnabled, a.Config.AppleAuthEnabled)
+		fillSocial(d, a.Config.GoogleAuthEnabled)
 		if p := a.enabledProviders(); len(p) > 0 {
 			a.allowFormRedirects(w, p...)
 		}

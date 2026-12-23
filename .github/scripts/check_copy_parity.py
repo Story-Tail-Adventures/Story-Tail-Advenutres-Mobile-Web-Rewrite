@@ -719,7 +719,6 @@ TABLES = [
             ROOT / 'web/pages/auth/register.html',
         ],
         "keys": [
-            'APPLE',
             'CONFIRM',
             'DIVIDER',
             'EMAIL',

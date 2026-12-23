@@ -324,7 +324,6 @@ fun App() {
                     // Social sign-in stays disabled until the OAuth clients exist and
                     // supabase/config.toml carries the [auth.external.*] blocks.
                     googleEnabled = false,
-                    appleEnabled = false,
                 )
             }
 
@@ -470,7 +469,6 @@ fun App() {
                     onSubmit = viewModel::submit,
                     onSignIn = viewModel::onSignIn,
                     googleEnabled = false,
-                    appleEnabled = false,
                 )
             }
 

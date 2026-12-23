@@ -53,7 +53,7 @@ var AccountCopy = struct {
 	Security:          "Security",
 	SecuritySub:       "Password and two-factor",
 	Connected:         "Connected accounts",
-	ConnectedSub:      "Google and Apple sign-in",
+	ConnectedSub:      "Google sign-in",
 	Help:              "Help & support",
 	HelpSub:           "Common questions, or message Gyasi",
 	Privacy:           "Privacy & data",

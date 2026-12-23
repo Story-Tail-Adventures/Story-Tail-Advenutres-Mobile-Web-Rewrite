@@ -22,14 +22,12 @@
 
       <div class="alert alert-error" role="alert" aria-live="polite" data-slot="form-error"><div class="alert-message"><span data-slot="form-error-text">That email and password don't match.</span><span data-slot="form-error-action"> <a class="link link-inherit auth-error-link" href="/forgot-password" data-slot="form-error-link">Reset your password</a>.</span></div></div>
 
-      <!-- The social pair belongs to the auth-oauth form below (the form attribute), not this
-           one, disabled or not. In Next they were this form's first submit buttons, so Enter in a
+      <!-- The Google button belongs to the auth-oauth form below (the form attribute), not this
+           one, disabled or not. In Next it was this form's first submit button, so Enter in a
            field "clicked" Continue with Google, or did nothing at all while it was disabled. -->
       <fieldset class="auth-fieldset">
         <button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" name="provider" value="google" data-slot="google-on">Continue with Google</button>
         <span class="btn-tooltip btn-block" title="Social sign-in isn't switched on yet — use your email below." data-slot="google-off"><button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" disabled tabindex="-1" title="Social sign-in isn't switched on yet — use your email below.">Continue with Google</button></span>
-        <button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" name="provider" value="apple" data-slot="apple-on">Continue with Apple</button>
-        <span class="btn-tooltip btn-block" title="Social sign-in isn't switched on yet — use your email below." data-slot="apple-off"><button class="btn btn-outlined st-btn btn-large btn-block" type="submit" form="auth-oauth" disabled tabindex="-1" title="Social sign-in isn't switched on yet — use your email below.">Continue with Apple</button></span>
       </fieldset>
 
       <div class="divider-label" role="none"><span>OR</span></div>

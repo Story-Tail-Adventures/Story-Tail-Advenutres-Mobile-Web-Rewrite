@@ -17,7 +17,7 @@ var loginSpec = page.Spec{
 	File:   "auth/login.html",
 	Layout: shell.Auth,
 	Slots: slots(
-		[]string{"next", "oauth-next", "google-on", "google-off", "apple-on", "apple-off"},
+		[]string{"next", "oauth-next", "google-on", "google-off"},
 		formSlots("form"),
 		fieldSlots("email", false), fieldSlots("password", false),
 	),
@@ -39,7 +39,7 @@ func (a *area) mountLogin(rt *gate.Router) error {
 		d := tmpl.New()
 		d.Attr("next", "value", s.next)
 		d.Attr("oauth-next", "value", s.next)
-		fillSocial(d, a.Config.GoogleAuthEnabled, a.Config.AppleAuthEnabled)
+		fillSocial(d, a.Config.GoogleAuthEnabled)
 		if p := a.enabledProviders(); len(p) > 0 {
 			a.allowFormRedirects(w, p...)
 		}

@@ -71,7 +71,7 @@ fun WelcomeScreen(
     OnboardingScaffold(
         step = WizardStep.WELCOME,
         // `handle_new_user()` writes the literal 'New' when a sign-up carried no name
-        // claims — Apple sends none after the first authorization. Greeting somebody as
+        // claims, which a social provider can do. Greeting somebody as
         // "New" is worse than greeting them as nobody in particular.
         title = if (firstName != null) "${WelcomeCopy.TITLE_PREFIX}, $firstName." 
                 else "${WelcomeCopy.TITLE_PREFIX}.",

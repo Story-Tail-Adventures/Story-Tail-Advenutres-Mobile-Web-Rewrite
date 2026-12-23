@@ -140,8 +140,6 @@ services:
       # which is what an unconfigured provider should look like.
       - key: AUTH_GOOGLE_ENABLED
         sync: false
-      - key: AUTH_APPLE_ENABLED
-        sync: false
       # The kill switch for live hotel search, which spends a metered budget from a public
       # page. On when unset or "true", off when "false". Any other value REFUSES THE BOOT, so
       # a typo like "off" or "0" cannot leave the meter running.

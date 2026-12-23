@@ -89,7 +89,7 @@ var joinSpec = page.Spec{
 		"title", "form", "confirm",
 		"field-intent", "field-trip", "field-next",
 		"alert", "alert-text", "alert-action", "alert-action-link",
-		"google", "apple",
+		"google",
 		"field-first-name", "field-last-name", "field-email", "field-password", "field-terms",
 		"error-first-name", "error-last-name", "error-email", "error-password", "error-terms",
 		"password-hint", "submit",
@@ -370,11 +370,10 @@ func (s *site) fillJoin(d *page.Doc, v joinView) {
 		d.Remove("alert")
 	}
 
-	// The social buttons stay disabled until their provider is configured, as the page's
-	// googleEnabled / appleEnabled props did. An enabled one loses the explaining tooltip
-	// with it (an empty title shows none).
+	// The Google button stays disabled until it is configured, as the page's googleEnabled
+	// prop did. An enabled one loses the explaining tooltip with it (an empty title shows
+	// none).
 	fillSocial(d, "google", s.Config.GoogleAuthEnabled)
-	fillSocial(d, "apple", s.Config.AppleAuthEnabled)
 
 	fillJoinField(d, "field-first-name", "error-first-name", "firstName-error", v.Errors.FirstName, v.Values.FirstName)
 	fillJoinField(d, "field-last-name", "error-last-name", "lastName-error", v.Errors.LastName, v.Values.LastName)
