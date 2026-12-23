@@ -600,7 +600,7 @@ not delete what is already deployed, so step 4 is needed.
   the smoke test checks `SITE_URL`. `RENDER_API_KEY` needs only services Read, deployment
   information Read and run deployments Run.
 - **Env**: `SITE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `INQUIRY_EMAIL`,
-  `AUTH_GOOGLE_ENABLED`, `AUTH_APPLE_ENABLED`, `HOTEL_SEARCH_ENABLED`, `SERPAPI_API_KEY`, plus
+  `AUTH_GOOGLE_ENABLED` (its Apple twin was removed 2026-12-23), `HOTEL_SEARCH_ENABLED`, `SERPAPI_API_KEY`, plus
   each function's secrets as its area is ported (5.7), `SUPABASE_SERVICE_ROLE_KEY` and
   `STA_CRON_SECRET`.
   Added 2026-12-22: in production the server also refuses to start unless each Supabase key has

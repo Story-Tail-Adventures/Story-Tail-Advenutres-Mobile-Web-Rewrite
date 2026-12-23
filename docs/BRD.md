@@ -109,7 +109,12 @@ Suppliers do not log into the Story-Tail platform. They are referenced as data �
 
 ### 6.1 Account & Authentication
 
-Clients can self-register with email and password, or sign up via social login (Google, Apple). Returning clients receive a welcome experience that connects their email to any existing trip records the agent has already created in the system, so they immediately see their travel history on first login. Password reset, email verification, and multi-factor authentication (optional for clients; the old "recommended for users who store payment cards" no longer applies, since no cards are stored after 2026-10-16) must be supported.
+Clients can self-register with email and password, or sign up via social login (Google; not Apple, see the ruling below). Returning clients receive a welcome experience that connects their email to any existing trip records the agent has already created in the system, so they immediately see their travel history on first login. Password reset, email verification, and multi-factor authentication (optional for clients; the old "recommended for users who store payment cards" no longer applies, since no cards are stored after 2026-10-16) must be supported.
+
+> **DECIDED 2026-12-23: Google is the only social sign-in, and Sign in with Apple will not be
+> added.** Google stays built and waits behind its switch (`AUTH_GOOGLE_ENABLED`) until it is
+> turned on. Apple is not offered as a way to sign in, sign up or link an account, on the web or
+> in the app.
 
 ### 6.2 Trip Dashboard
 
@@ -661,7 +666,7 @@ For the mobile clients, Edge Functions expose a REST API. Mobile consumes that A
 
 **Caching:** Redis for backend-side caching of travel API responses (TTLs tuned per API — flight search results expire in minutes, hotel content can be cached for hours/days).
 
-**Authentication — Supabase Auth.** Supabase Auth handles signup, signin, password reset, magic links, MFA (TOTP and SMS), and social providers (Google, Apple). The web app uses `@supabase/supabase-js` to obtain a session JWT directly from Supabase. Mobile apps consume Supabase Auth either via the official Kotlin SDK or via REST. Edge Functions verify the JWT on every authenticated call. Auth0 or Clerk remain a fallback if Supabase Auth's MFA story proves insufficient for the agent-required-MFA flow.
+**Authentication — Supabase Auth.** Supabase Auth handles signup, signin, password reset, magic links, MFA (TOTP and SMS), and social sign-in (Google only; Sign in with Apple was ruled out 2026-12-23, see §6.1). The web app uses `@supabase/supabase-js` to obtain a session JWT directly from Supabase. Mobile apps consume Supabase Auth either via the official Kotlin SDK or via REST. Edge Functions verify the JWT on every authenticated call. Auth0 or Clerk remain a fallback if Supabase Auth's MFA story proves insufficient for the agent-required-MFA flow.
 
 > **Amended 2026-10-16, no payment SDK.** The paragraph below is superseded. Stripe has left
 > the stack, and no card SDK ships on web, Android or iOS. Clients pay suppliers through pay
