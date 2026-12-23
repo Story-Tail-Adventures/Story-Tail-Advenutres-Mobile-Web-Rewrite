@@ -77,14 +77,35 @@ They enforce the two CLAUDE.md rules that are fully mechanical:
 
 ### What the card data hook cannot catch
 
-- **Files written by a shell command.** The hook runs on Write and Edit only.
+- **Files written by a shell command** (a heredoc, `tee`, `sed -i`). The hook runs on Write and
+  Edit only.
 - **Names that hide what they hold**, such as a plain `number` field, or a name built from
-  pieces. Python and shell files are not checked for names either.
-- **A payload it cannot read.** It lets the write through and prints a warning.
+  pieces.
+- **Card names with an ending it does not know**, such as `cardNumberDigits`, `CardNumberV2`,
+  `card_number_full` and `cvvNumber`. `customerPan` and `cardCode` pass too.
+- **Names that look like a check or a test**, such as `HasCardNumber`, `isCardNumber`,
+  `findCardNumber` and `TestCardNumber`. They pass on purpose, because the masking code uses names
+  like these. They pass even when the field holds text.
+- **Names in file types it does not check**, such as `.css`, `.csv`, `.py`, `.sh`, `.md`, `.txt`,
+  `.xcconfig` and `.pbxproj`, or a copy named like `pay.go.bak`.
+- **Look-alike letters**, such as a Cyrillic letter inside `cvv`.
+- **Names on a line it takes for a comment.** Code after a `// */` that closes a block comment is
+  skipped. So is a line that starts with `//` inside a Go raw string.
+- **The rest of the line, in some Edits.** Only the new text is checked when the file is over
+  20 MB, or when the old text spans lines that have Windows line endings.
+- **Other payload shapes.** It does not read an `edits` list or a notebook edit. If it cannot read
+  the payload at all, it lets the write through and prints a warning.
 
-The hook is there to catch mistakes early. The CI scans in `.github/scripts/` are the real gate.
+The hook is a helper that catches mistakes early. It is not a gate. The PCI guard job in CI is the
+gate, and only for these three things:
 
-To do: once both branches land, merge the hook's name list with `.github/scripts/card_names.py`.
+- **Card numbers** in tracked text files. It skips `docs/`, `design/`, `.claude/`, `.github/`, lock
+  files and generated contract types.
+- **Stripe secret keys** anywhere in the tree. It does not look for other kinds of keys.
+- **Card column names** from a short list, in the SQL files under `supabase/migrations/`.
+
+On this branch, no CI scan looks for card field names in Go, Kotlin, page templates or the API
+contract. Read those changes by eye.
 
 Test a hook directly by piping it the payload shape Claude Code sends:
 
