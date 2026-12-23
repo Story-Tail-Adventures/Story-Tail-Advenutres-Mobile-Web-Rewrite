@@ -96,16 +96,10 @@ They enforce the two CLAUDE.md rules that are fully mechanical:
 - **Other payload shapes.** It does not read an `edits` list or a notebook edit. If it cannot read
   the payload at all, it lets the write through and prints a warning.
 
-The hook is a helper that catches mistakes early. It is not a gate. The PCI guard job in CI is the
-gate, and only for these three things:
-
-- **Card numbers** in tracked text files. It skips `docs/`, `design/`, `.claude/`, `.github/`, lock
-  files and generated contract types.
-- **Stripe secret keys** anywhere in the tree. It does not look for other kinds of keys.
-- **Card column names** from a short list, in the SQL files under `supabase/migrations/`.
-
-On this branch, no CI scan looks for card field names in Go, Kotlin, page templates or the API
-contract. Read those changes by eye.
+The hook is a helper that catches mistakes early. It is not a gate. The gate is the PCI guard job
+in CI, and it gates only what the scan scripts in `.github/scripts/` check. Read those scripts for
+the current list of what each one reads and what it skips. Whatever no script covers, nothing
+gates: read that change by eye.
 
 Test a hook directly by piping it the payload shape Claude Code sends:
 
