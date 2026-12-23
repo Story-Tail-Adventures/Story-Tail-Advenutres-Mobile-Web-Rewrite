@@ -109,7 +109,7 @@ Suppliers do not log into the Story-Tail platform. They are referenced as data â
 
 ### 6.1 Account & Authentication
 
-Clients can self-register with email and password, or sign up via social login (Google, Apple). Returning clients receive a welcome experience that connects their email to any existing trip records the agent has already created in the system, so they immediately see their travel history on first login. Password reset, email verification, and multi-factor authentication (optional for clients; the old "recommended for users who store payment cards" no longer applies, since no cards are stored after 2026-10-16) must be supported.
+Clients can self-register with email and password, or sign up via social login (Google, Apple). Returning clients receive a welcome experience that connects their email to any existing trip records the agent has already created in the system, so they immediately see their travel history on first login. A client chooses the password they will use after opening the link that confirms their email; one typed at sign-up is not kept past that point (2026-12-22). Password reset, email verification, and multi-factor authentication (optional for clients; the old "recommended for users who store payment cards" no longer applies, since no cards are stored after 2026-10-16) must be supported.
 
 ### 6.2 Trip Dashboard
 

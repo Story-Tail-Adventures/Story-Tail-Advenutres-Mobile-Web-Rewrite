@@ -45,6 +45,16 @@ private object VerifyEmailCopy {
     const val WHY_BODY =
         "It links any trips Gyasi has already started planning for you, so you'll see them " +
             "as soon as you sign in."
+    const val CHOOSE_TITLE = "Then choose your password"
+    const val CHOOSE_BODY =
+        "Once your email is confirmed, you'll choose the password you'll sign in with. It takes " +
+            "the place of the one you typed at sign-up."
+
+    // Only here: the link in the mail opens the website, never this app, and from there the
+    // way to a password is the website's own reset.
+    const val CHOOSE_WHERE =
+        "The link opens our website. Tap Sign in there, then Forgot, and we'll email you a " +
+            "link to choose it. Then come back here and sign in."
     const val RESEND = "Resend verification email"
     const val RESENDING = "Sending it again…"
     const val RESENT = "Sent. Give it a minute, and check the spam folder if it hides."
@@ -174,6 +184,8 @@ fun VerifyEmailScreen(
         }
 
         AuthNoteCard(title = VerifyEmailCopy.WHY_TITLE, body = VerifyEmailCopy.WHY_BODY)
+        AuthNoteCard(title = VerifyEmailCopy.CHOOSE_TITLE, body = VerifyEmailCopy.CHOOSE_BODY)
+        AuthNoteCard(body = VerifyEmailCopy.CHOOSE_WHERE)
 
         TextButton(onClick = onChangeEmail, modifier = Modifier.fillMaxWidth()) {
             Text(VerifyEmailCopy.CHANGE_EMAIL)
