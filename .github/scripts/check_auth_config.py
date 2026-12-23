@@ -12,6 +12,8 @@ Check the same five there after any change.
 
 Run: python3 .github/scripts/check_auth_config.py
 """
+from __future__ import annotations
+
 import pathlib
 import re
 import sys
