@@ -169,7 +169,7 @@ web/
 | FCM | Standard library (`crypto/rsa` RS256 token) | Today's `fcm.ts` already builds the token by hand |
 
 The local toolchain must be Go 1.27.3 or newer (GO-2026-6809 in `crypto/x509` hits 1.27.2).
-`web/go.mod` pins `toolchain go1.27.3`.
+`web/go.mod` pins `toolchain go1.27.5`.
 
 ### 4.3 Request flow
 
