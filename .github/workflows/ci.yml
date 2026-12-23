@@ -1,9 +1,9 @@
 # Story-Tail Adventures — CI
 #
 # Everything here runs against a throwaway local stack, so the PR workflow needs ZERO
-# secrets. That is deliberate; keep it that way. Secrets enter only with the deploy
-# workflow, and STRIPE_SECRET_KEY never enters GitHub at all — it lives in Supabase's
-# secret store (see supabase/README.md).
+# secrets. That is deliberate; keep it that way. The only secret these workflows read is the
+# Render key, in deploy.yml. The app's own secrets live in Render's environment (render.yaml
+# lists the names).
 name: CI
 
 on:
@@ -17,6 +17,11 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# Read-only, said here rather than left to the repo's default token setting. These jobs run
+# pull request code. No job needs more: nothing here writes to the repo, a PR or a release.
+permissions:
+  contents: read
 
 env:
   NODE_VERSION: "22"
@@ -44,7 +49,7 @@ jobs:
     outputs:
       mobile: ${{ steps.filter.outputs.mobile }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # The diff needs the base commit, which a shallow clone does not have.
           fetch-depth: 0
@@ -82,30 +87,34 @@ jobs:
     name: PCI guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # Strips SQL comments and string literals first. A plain grep fires on the initial
-      # migration's own "NEVER store PAN, CVV" comment — text that states the rule
+      # Before the scans, not after. Every scanner has names or shapes it lets through, and
+      # each one is a hole the guard must be proved not to have widened. The self-tests check
+      # both directions: what must be caught still is, and what is safe stays quiet.
+      - name: The scanners do what they claim
+        run: |
+          python3 .github/scripts/scan_card_columns.py --self-test
+          python3 .github/scripts/scan_card_fields.py --self-test
+          python3 .github/scripts/scan_pan.py --self-test
+          python3 .github/scripts/scan_secrets.py --self-test
+
+      # Blanks SQL comments and prose strings first. A plain grep fires on the initial
+      # migration's own "NEVER store PAN, CVV" comment, text that states the rule
       # rather than breaking it, and a guard that fails on that gets deleted.
-      - name: No card-data columns in migrations
+      - name: No card-data columns in SQL
         run: python3 .github/scripts/scan_card_columns.py
 
-      - name: No Stripe secret keys in the tree
-        run: |
-          if grep -rnE 'sk_(live|test)_[A-Za-z0-9]{8,}' \
-               --exclude-dir=node_modules --exclude-dir=.git . 2>/dev/null; then
-            echo "::error::Stripe secret key literal committed. Use \`supabase secrets set\`."
-            exit 1
-          fi
+      # The same rule for the code: Go struct fields and tags, Kotlin properties, string keys in
+      # both, the inputs in web/pages, and the API contract's property names.
+      - name: No card-data fields in Go, Kotlin, the pages or the contract
+        run: python3 .github/scripts/scan_card_fields.py
+
+      - name: No credentials in the tree
+        run: python3 .github/scripts/scan_secrets.py
 
       # The write hooks in .claude/hooks/ only protect Claude's writes. This is the
       # same check for a human's commit.
-      # Before the scan, not after: the scanner carves out UUIDs, Unsplash ids and
-      # migration timestamps, and each carve-out is a hole the guard must be proved not to
-      # have widened. The self-test asserts both directions — 4242… still caught, a
-      # Luhn-valid migration stamp still quiet.
-      - name: PAN scanner does what it claims
-        run: python3 .github/scripts/scan_pan.py --self-test
 
       - name: No Luhn-valid card numbers in source
         run: python3 .github/scripts/scan_pan.py
@@ -114,7 +123,7 @@ jobs:
     name: Web/mobile copy parity
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # web/ and mobile/ hold deliberately parallel implementations of the same
       # validation rules and error taxonomy (the KMP module does not run on web).
       # The unit tests on each side cover behaviour; this covers wording, so the same
@@ -146,8 +155,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: web/go.mod
           cache-dependency-path: web/go.sum
@@ -159,6 +168,13 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+      # go-imap and htmlx are pinned to a version somebody read. Without this, a bump that
+      # touches only go.mod and go.sum goes green with the review doc left behind.
+      - name: Reviewed libraries match their security reviews
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 .github/scripts/check_pins.py
+          python3 .github/scripts/check_pins.py --self-test
       - run: go mod verify
       - run: go vet ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
@@ -172,8 +188,8 @@ jobs:
     name: Contracts codegen is current
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -186,8 +202,8 @@ jobs:
     name: Public content codegen is current
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: web/go.mod
           cache-dependency-path: web/go.sum
@@ -213,13 +229,13 @@ jobs:
     if: needs.changes.outputs.mobile == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           # 21, not 17: mobile/gradle/gradle-daemon-jvm.properties pins toolchain 21.
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
       - name: Assemble + unit tests
         working-directory: mobile
         # These are the AGP KMP library plugin's task names. `:shared:build` and
@@ -231,8 +247,8 @@ jobs:
   # Commented out rather than deleted, on 2026-09-09, because iOS is not being built for
   # the foreseeable future — the target is kept alive in the source tree so the option
   # exists, not because anyone is shipping it. Uncomment the block below to restore the
-  # gate exactly as it ran; nothing else has to change, and no required status check
-  # depends on it (this plan has no branch protection).
+  # gate exactly as it ran; nothing else has to change. Branch protection on `dev` and
+  # `production` requires seven status checks and this job is not one of them.
   #
   # WHY: macOS runners bill at 10x on private repos, which made this one job most of the
   # Actions spend and exhausted the free minutes. The job's own comment predicted this and
@@ -267,12 +283,12 @@ jobs:
   #   if: needs.changes.outputs.mobile == 'true'
   #   runs-on: macos-latest
   #   steps:
-  #     - uses: actions/checkout@v7
-  #     - uses: actions/setup-java@v6
+  #     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+  #     - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
   #       with:
   #         distribution: temurin
   #         java-version: "21"
-  #     - uses: gradle/actions/setup-gradle@v6
+  #     - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
   #     # Compiles the klib without linking a framework. This is the gate that catches
   #     # iOS-incompatible shared code AND dependency klibs whose ABI version is newer
   #     # than the project's Kotlin compiler — a mismatch the JVM target silently
@@ -285,8 +301,8 @@ jobs:
     name: Supabase
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: supabase/setup-cli@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3
         with:
           # Pinned, not `latest`. `latest` asks the GitHub releases API on every run, which
           # rate-limited and failed this job in 7s with nothing to do with Supabase or the
@@ -300,7 +316,7 @@ jobs:
           # reproduce, and the failure named the generic helpers rather than anything anyone
           # had touched. Move both together.
           version: 2.116.0
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm

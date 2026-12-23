@@ -28,7 +28,7 @@ overrides.
     ├── db-migrate/             ← create, apply, verify a migration; regenerate types
     ├── rls-policy/             ← author and TEST Row-Level Security policies
     ├── audit-pci/              ← check whether a change touches PCI scope
-    ├── run-vulnerability-scan/ ← quarterly ASV scan
+    ├── run-vulnerability-scan/ ← plan an outside scan of the live site
     └── sync-design-handoff/    ← refresh design/source-prototype/ from the handoff URL
 ```
 

@@ -6,8 +6,14 @@ Some of supabase/config.toml is preference. These are not: turning one of them o
 produce an error anywhere, it produces a security hole or a screen that quietly stops
 working. Each check below names the thing that breaks.
 
+This reads the LOCAL config only. The hosted project's sign-in settings are made by hand in the
+Supabase dashboard, and nothing here can see them, so a pass says nothing about production.
+Check the same five there after any change.
+
 Run: python3 .github/scripts/check_auth_config.py
 """
+from __future__ import annotations
+
 import pathlib
 import re
 import sys
@@ -27,20 +33,20 @@ REQUIRED = {
     ),
     "minimum_password_length": (
         "12",
-        "Screen Inventory 2.1.2 / 2.1.5 promise 12 characters, and web/lib/validation/auth.ts "
-        "plus AuthValidation.kt both enforce it client-side. A lower server value means the "
+        "Screen Inventory 2.1.2 / 2.1.5 promise 12 characters, and web/internal/validate/auth.go "
+        "plus AuthValidation.kt both enforce it before Supabase does. A lower server value means the "
         "two disagree about what is acceptable.",
     ),
     "password_requirements": (
         '"lower_upper_letters_digits"',
-        "newPasswordSchema and the 2.1.2 strength meter check for a digit, an uppercase and a "
+        "web/internal/validate and the 2.1.2 strength meter check for a digit, an uppercase and a "
         "lowercase letter. A weaker server rule makes the meter a liar; a stronger one makes "
         "it reject passwords the meter called strong.",
     ),
     "enable_manual_linking": (
         "true",
-        "Screen 2.1.8 Social Login / Account Linking calls supabase.auth.linkIdentity(), which "
-        "is refused outright when this is off.",
+        "Screen 2.1.8 Social Login / Account Linking asks Supabase to add a second sign-in "
+        "method to an account, which is refused outright when this is off.",
     ),
     "double_confirm_changes": (
         "true",
