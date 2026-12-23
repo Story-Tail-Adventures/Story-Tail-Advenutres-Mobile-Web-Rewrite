@@ -7,6 +7,7 @@
 package caller
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -37,6 +38,24 @@ type Context struct {
 	// IP and UserAgent go onto audit_event rows. Nil when the request had none.
 	IP        *string
 	UserAgent *string
+}
+
+// Locked reads account.locked_at from the embedded resource, which PostgREST returns as an
+// object (or, for a to-many shape, an array of one).
+//
+// FAIL CLOSED: only a locked_at that is there and null means "not locked". Every platform_user
+// has an account, so any other shape is a reply we do not understand, and it reads as on hold.
+func Locked(raw json.RawMessage) bool {
+	var one map[string]json.RawMessage
+	if json.Unmarshal(raw, &one) != nil {
+		var many []map[string]json.RawMessage
+		if json.Unmarshal(raw, &many) != nil || len(many) != 1 {
+			return true
+		}
+		one = many[0]
+	}
+	v, ok := one["locked_at"]
+	return !ok || string(v) != "null"
 }
 
 // RequireRole is requireRole: 403 unless the caller holds one of the roles.

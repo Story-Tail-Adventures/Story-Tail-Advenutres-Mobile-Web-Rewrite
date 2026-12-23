@@ -2,10 +2,13 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/url"
 	"strings"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/session"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/supa"
 )
 
@@ -63,21 +66,37 @@ type statusRow struct {
 	ID                    *string `json:"id"`
 	DisplayName           *string `json:"display_name"`
 	TimeZone              *string `json:"time_zone"`
+
+	// For session.KeepOwn alone: who a function would find this visitor to be.
+	AccountID string          `json:"account_id"`
+	AgentID   *string         `json:"agent_id"`
+	ClientID  *string         `json:"client_id"`
+	Account   json.RawMessage `json:"account"`
 }
 
 // LoadStatus reads the caller's own platform_user row (platform_user_self_select). It
 // returns nil when the read fails or finds nothing, and the callers fail OPEN on nil in the
 // directions role.go sets out: locking a traveler out of their own dashboard because a read
 // timed out is worse than the alternative. Only the error's kind is logged, never the row.
+//
+// The same read brings what a function called from this page has to know (session.Own), so a
+// form post does not read the row again. It is handed on only when the row says plainly that
+// the account is not on hold. Otherwise the function reads for itself and gives its own answer.
 func LoadStatus(ctx context.Context, c *supa.Client, accessToken string, log *slog.Logger) *Status {
 	row, found, err := supa.MaybeOne[statusRow](ctx, c, accessToken, "platform_user",
-		supa.Q().Select("role,onboarding_step,onboarding_completed_at,id,display_name,time_zone"))
+		supa.Q().Select("role,onboarding_step,onboarding_completed_at,id,display_name,time_zone,"+
+			"account_id,agent_id,client_id,account:account_id(locked_at)"))
 	if err != nil {
 		log.Warn("onboarding status read failed", "err", err)
 		return nil
 	}
 	if !found {
 		return nil
+	}
+	if !caller.Locked(row.Account) {
+		session.KeepOwn(ctx, accessToken, session.Own{
+			AccountID: row.AccountID, ID: text(row.ID), Role: row.Role, AgentID: row.AgentID, ClientID: row.ClientID,
+		})
 	}
 	role := asRole(row.Role)
 	return &Status{

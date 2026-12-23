@@ -499,7 +499,11 @@ func (g *Registry) serveLocal(w http.ResponseWriter, r *http.Request, name strin
 	rec := &statusWriter{ResponseWriter: w}
 	switch p.gate {
 	case GateUser:
-		verified, err := edge.Verify(g.deps, r)
+		verify := edge.Verify
+		if inProcess {
+			verify = edge.VerifyInProcess
+		}
+		verified, err := verify(g.deps, r)
 		if err != nil {
 			edge.WriteProblem(rec, g.log, name, g.deps.AllowedOrigin, err)
 			break

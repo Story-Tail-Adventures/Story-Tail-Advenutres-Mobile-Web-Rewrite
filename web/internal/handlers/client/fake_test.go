@@ -38,6 +38,9 @@ func tokenAt(sub, aal string) string {
 	return "h." + base64.RawURLEncoding.EncodeToString(b) + ".s"
 }
 
+// serviceKey is the made-up service-role key of a harness whose functions run in Go.
+const serviceKey = "service-key"
+
 type call struct {
 	Method, Path string
 	Query        url.Values
@@ -63,6 +66,11 @@ type fake struct {
 	// base is the fake's own URL, which is also the Supabase URL the server is configured
 	// with — so a storage redirect can be checked against it.
 	base string
+	// lockedAt is when an advisor put the account on hold, or nil.
+	lockedAt any
+	// service is what the service-role key is answered, by "METHOD /path". Used only by a
+	// harness that has the key, where functions run in Go.
+	service map[string]string
 	// around, when set, sees every call before it is answered and says when to answer it.
 	around func(r *http.Request, answer func())
 }
@@ -124,6 +132,14 @@ func (f *fake) answer(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if bearer == serviceKey {
+		reply, ok := f.service[r.Method+" "+r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = io.WriteString(w, reply)
+		return
+	}
 
 	switch {
 	case r.URL.Path == "/auth/v1/user":
@@ -157,7 +173,9 @@ func (f *fake) answer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		row := map[string]any{"role": f.role, "onboarding_step": nil,
-			"onboarding_completed_at": "2026-01-01T00:00:00Z", "id": "pu-1", "time_zone": "America/New_York"}
+			"onboarding_completed_at": "2026-01-01T00:00:00Z", "id": "pu-1", "time_zone": "America/New_York",
+			"account_id": "u-jordan", "agent_id": nil, "client_id": "c-1",
+			"account": map[string]any{"locked_at": f.lockedAt}}
 		if f.step != "" {
 			row["onboarding_step"] = f.step
 			row["onboarding_completed_at"] = nil
@@ -273,13 +291,19 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWithKey(t, "")
+}
+
+// newHarnessWithKey is newHarness with a service-role key, so functions run in Go.
+func newHarnessWithKey(t *testing.T, key string) *harness {
+	t.Helper()
 	f := newFake()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	f.base = srv.URL
 	cfg := config.Config{
 		Env: config.Development, Port: "8080", SiteURL: "http://localhost:8080",
-		SupabaseURL: srv.URL, SupabaseAnonKey: "anon", InquiryEmail: "gyasi@example.com",
+		SupabaseURL: srv.URL, SupabaseAnonKey: "anon", SupabaseServiceRoleKey: key, InquiryEmail: "gyasi@example.com",
 	}
 	logs := &bytes.Buffer{}
 	h, err := server.New(cfg, pages.FS, assets.FS, slog.New(slog.NewJSONHandler(logs, nil)))

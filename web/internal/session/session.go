@@ -279,7 +279,11 @@ type ctxKey struct{}
 
 // WithState stores a request's session state for its handler.
 func WithState(ctx context.Context, s State) context.Context {
-	return context.WithValue(ctx, ctxKey{}, s)
+	ctx = context.WithValue(ctx, ctxKey{}, s)
+	if s.SignedIn {
+		ctx = context.WithValue(ctx, answersKey{}, &answers{at: time.Now()})
+	}
+	return ctx
 }
 
 // From returns the state the gate stored, so a handler never calls GoTrue a second time.
