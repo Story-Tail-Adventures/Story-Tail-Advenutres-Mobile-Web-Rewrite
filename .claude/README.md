@@ -20,7 +20,8 @@ overrides.
 │   └── brand-voice-reviewer.md ← reviews user-facing copy against Design-System §2
 ├── hooks/
 │   ├── stack-boundary-guard.py ← blocks Kotlin in web/, React in mobile/, etc.
-│   └── pan-secret-guard.py     ← blocks card numbers and Stripe secret keys
+│   ├── pan-secret-guard.py     ← blocks card numbers, card field names and Stripe secret keys
+│   └── test_pan_secret_guard.py ← tests for the hook above
 └── skills/
     ├── new-screen/             ← implement a Screen Inventory screen
     ├── new-entity/             ← add a Data Model entity end-to-end
@@ -57,6 +58,49 @@ They enforce the two CLAUDE.md rules that are fully mechanical:
   since the PCI skill and the reviewer checklists necessarily contain the very strings it
   looks for.
 
+  It also blocks card field names (card number, CVV and the like) in SQL, code, config and page
+  templates, `.html` and `.tmpl` included. One name list serves every file type, and case and
+  separators do not matter. The checked types, the names it lets through on purpose and the few
+  allowed test files are listed at the top of the hook. Prose files such as `.md` are not
+  checked for names.
+
+  An Edit is checked as the full lines it changes. Paths are read from the repo root, so a file
+  in `.claude/worktrees/<name>/` is checked like the same file in the main tree.
+
+  After changing the hook, run its tests on both Pythons. The Mac's own is 3.9, and a hook that
+  cannot start does not block anything:
+
+  ```bash
+  python3 .claude/hooks/test_pan_secret_guard.py
+  /usr/bin/python3 .claude/hooks/test_pan_secret_guard.py
+  ```
+
+### What the card data hook cannot catch
+
+- **Files written by a shell command** (a heredoc, `tee`, `sed -i`). The hook runs on Write and
+  Edit only.
+- **Names that hide what they hold**, such as a plain `number` field, or a name built from
+  pieces.
+- **Card names with an ending it does not know**, such as `cardNumberDigits`, `CardNumberV2`,
+  `card_number_full` and `cvvNumber`. `customerPan` and `cardCode` pass too.
+- **Names that look like a check or a test**, such as `HasCardNumber`, `isCardNumber`,
+  `findCardNumber` and `TestCardNumber`. They pass on purpose, because the masking code uses names
+  like these. They pass even when the field holds text.
+- **Names in file types it does not check**, such as `.css`, `.csv`, `.py`, `.sh`, `.md`, `.txt`,
+  `.xcconfig` and `.pbxproj`, or a copy named like `pay.go.bak`.
+- **Look-alike letters**, such as a Cyrillic letter inside `cvv`.
+- **Names on a line it takes for a comment.** Code after a `// */` that closes a block comment is
+  skipped. So is a line that starts with `//` inside a Go raw string.
+- **The rest of the line, in some Edits.** Only the new text is checked when the file is over
+  20 MB, or when the old text spans lines that have Windows line endings.
+- **Other payload shapes.** It does not read an `edits` list or a notebook edit. If it cannot read
+  the payload at all, it lets the write through and prints a warning.
+
+The hook is a helper that catches mistakes early. It is not a gate. The gate is the PCI guard job
+in CI, and it gates only what the scan scripts in `.github/scripts/` check. Read those scripts for
+the current list of what each one reads and what it skips. Whatever no script covers, nothing
+gates: read that change by eye.
+
 Test a hook directly by piping it the payload shape Claude Code sends:
 
 ```bash
@@ -71,7 +115,7 @@ broken, and the reviewers run these at the right granularity).
 ## Permissions
 
 `settings.json` allowlists the read-only and routine commands this project runs constantly,
-so they don't prompt. Three choices worth knowing:
+so they don't prompt. Choices worth knowing:
 
 - `supabase db reset` is in **ask**, not deny. It is the primary local dev loop, so denying
   it outright would be constant friction — but it wipes and reseeds the database, so it
@@ -82,6 +126,16 @@ so they don't prompt. Three choices worth knowing:
   merge to `production`; `.github/workflows/deploy.yml` deploys the frontend and cuts the
   release. A human or agent running any of these from a laptop is racing that, against a
   database whose migrations are forward-only.
+- `git push` is in **ask**. `git commit` is allowed, since a commit stays on the laptop.
+- The Supabase MCP server in `.mcp.json` is read-only and tied to one project. Its tools that
+  change the hosted project are **deny**. `execute_sql` is **ask**, because reading with a
+  prompt is useful.
+- `find` with `-delete` is **deny**. `find` with `-exec`, `-execdir` or `-ok` is **ask**.
+- The Read tool is **deny** on `.env` files, keys, keystores and service account files. Shell
+  commands that name an `.env` file or `local.properties` are **ask**, because the same words
+  turn up in harmless commands (the `.example` files, a search through `docs/`). `cat`,
+  `head`, `tail`, `less` and `diff` on `.pem` and `.key` files are **deny**.
+- Bash rules match the text of a command. They are speed bumps, not a wall.
 - Gradle entries are per-task, never `Bash(./gradlew:*)` — a blanket allow would cover
   `publish` and any task added later.
 

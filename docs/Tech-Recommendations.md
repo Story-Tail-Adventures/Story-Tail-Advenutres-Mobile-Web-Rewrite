@@ -126,8 +126,6 @@ How the foundation (PR 1) fits MUI into this app:
 - **Removing Tailwind (PR 7).** `tailwindcss`, `@tailwindcss/postcss` and `postcss.config.mjs` are gone, and so are the `@theme` / `@custom-variant` / `@utility` blocks and the legacy `.btn` / `.card` / `.chip` / `.input` CSS. Tailwind's preflight stays, vendored as `web/styles/reset.css`, rather than swapped for MUI's `CssBaseline`: every converted screen was built on it and relies on its margin, list and heading resets, which `CssBaseline` does not do. `web/test/class-allowlist.test.ts` checks every className against the classes the remaining CSS defines, so a leftover utility fails CI instead of silently styling nothing.
 - **Icons** stay ours: `components/ui/Icon` wraps the same stroke paths in `SvgIcon`. No `@mui/icons-material` and no `@mui/x-date-pickers` (a new SDK needs a security review); eslint blocks both.
 
-**Use the official MUI MCP server once the migration starts.** MUI publishes an MCP server ([mui.com/material-ui/getting-started/mcp](https://mui.com/material-ui/getting-started/mcp/)) that connects an AI coding assistant directly to official Material UI docs and code examples, so answers quote real sources instead of hallucinating APIs or component names. It runs locally over stdio via `npx -y @mui/mcp@latest` and has a documented setup for Claude Code specifically (as well as VS Code, Cursor, Windsurf, JetBrains, Zed). It is registered in the project's `.mcp.json` as `mui-mcp` (added with step 2's foundation PR); Claude Code asks once to enable a project-scoped server.
-
 See Design-System.md §12.2 for the corresponding note on the "what" of this target.
 
 ### 2.4 What Option A Would Need to Become Compelling
