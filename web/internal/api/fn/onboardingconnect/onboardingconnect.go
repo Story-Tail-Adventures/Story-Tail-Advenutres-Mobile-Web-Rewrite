@@ -23,11 +23,11 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/edge"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/guard"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/keylock"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/service"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/audit"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/caller"
@@ -100,18 +100,9 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 	// One account's attempts run one at a time in this process, so the count, the check and
 	// the attempt row cannot interleave: 60 concurrent wrong guesses were all checked against
 	// a limit of 10 before this (review of #185; the Deno version had the same gap).
-	unlock := lockAttempts(c.PlatformUserID)
-	defer unlock()
-	out, err := redeem(ctx, d, c, currentClientID, *code.Value)
-	if err != nil {
+	// The turn ends with the redemption: the wizard's cursor below does not need it.
+	if err := takeTurn(ctx, d, c, currentClientID, *code.Value); err != nil {
 		return nil, err
-	}
-	if out != outcomeOK {
-		// Recorded before the refusal is returned, so a burst of guesses is countable.
-		if err := recordAttempt(ctx, d.DB, c, out); err != nil {
-			return nil, err
-		}
-		return nil, refusal(out)
 	}
 	if advance {
 		if err := advanceCursor(ctx, d, c); err != nil {
@@ -119,6 +110,30 @@ func Func(d *edge.Deps, r *http.Request) (*edge.Reply, error) {
 		}
 	}
 	return edge.OK(js.O("ok", true, "redeemed", true))
+}
+
+// attempts holds a turn per account that is trying a code right now.
+var attempts keylock.Set
+
+// takeTurn redeems the code when this account's turn comes, and records a refusal before the
+// turn ends, so a burst of guesses is countable.
+func takeTurn(ctx context.Context, d *edge.Deps, c *caller.Context, currentClientID, code string) error {
+	unlock, err := attempts.Lock(ctx, c.PlatformUserID)
+	if err != nil {
+		return fmt.Errorf("redemption gave up waiting: %w", err)
+	}
+	defer unlock()
+	out, err := redeem(ctx, d, c, currentClientID, code)
+	if err != nil {
+		return err
+	}
+	if out != outcomeOK {
+		if err := recordAttempt(ctx, d.DB, c, out); err != nil {
+			return err
+		}
+		return refusal(out)
+	}
+	return nil
 }
 
 func advanceCursor(ctx context.Context, d *edge.Deps, c *caller.Context) error {
@@ -157,17 +172,6 @@ func refusal(o outcome) error {
 // recordAttempt writes one audit row per refused attempt, with the outcome and never the code
 // or its hash. The target is the account doing the trying: most failures have no invite to
 // name, and naming the row a guess almost hit would be the leak.
-// attemptLocks holds one mutex per account that has tried a code. It only grows by accounts
-// that have redeemed or guessed, which is bounded by the travelers there are.
-var attemptLocks sync.Map
-
-func lockAttempts(platformUserID string) (unlock func()) {
-	m, _ := attemptLocks.LoadOrStore(platformUserID, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
-
 func recordAttempt(ctx context.Context, db *service.Client, c *caller.Context, o outcome) error {
 	return audit.Write(ctx, db, c, audit.Spec{
 		EventType:    "client_invite.redeem_attempted",
@@ -197,12 +201,15 @@ func tooManyAttempts(ctx context.Context, db *service.Client, c *caller.Context,
 }
 
 type inviteRow struct {
-	ID         string  `json:"id"`
-	ClientID   string  `json:"client_id"`
-	ExpiresAt  string  `json:"expires_at"`
-	AcceptedAt *string `json:"accepted_at"`
-	RevokedAt  *string `json:"revoked_at"`
+	ID                string  `json:"id"`
+	ClientID          string  `json:"client_id"`
+	ExpiresAt         string  `json:"expires_at"`
+	AcceptedAt        *string `json:"accepted_at"`
+	AcceptedAccountID *string `json:"accepted_account_id"`
+	RevokedAt         *string `json:"revoked_at"`
 }
+
+func set(s *string) bool { return s != nil && *s != "" }
 
 // classify is the part of redeem that needs nothing but the invite row: "" means the code
 // is good so far and the holder check comes next.
@@ -210,9 +217,9 @@ func classify(found bool, inv inviteRow, now time.Time, currentClientID string) 
 	switch {
 	case !found:
 		return outcomeUnknown
-	case inv.RevokedAt != nil && *inv.RevokedAt != "":
+	case set(inv.RevokedAt):
 		return outcomeRevoked
-	case inv.AcceptedAt != nil && *inv.AcceptedAt != "":
+	case set(inv.AcceptedAt):
 		return outcomeUsed
 	}
 	// new Date(expires_at).getTime() <= Date.now(); an unreadable date is NaN, never <=.
@@ -240,10 +247,19 @@ func redeem(ctx context.Context, d *edge.Deps, c *caller.Context, currentClientI
 	}
 
 	var inv inviteRow
-	found, err := d.DB.From("client_invite").Select("id, client_id, expires_at, accepted_at, revoked_at").
+	found, err := d.DB.From("client_invite").Select("id, client_id, expires_at, accepted_at, accepted_account_id, revoked_at").
 		Eq("code_hash", codeHash).MaybeSingle(ctx, &inv)
 	if err != nil {
 		return "", fmt.Errorf("invite read failed: %w", err)
+	}
+	if found && !set(inv.RevokedAt) {
+		m, unfinished, err := findUnfinished(ctx, d.DB, c, inv, currentClientID)
+		if err != nil {
+			return "", err
+		}
+		if unfinished {
+			return migrate(ctx, d, c, m)
+		}
 	}
 	if o := classify(found, inv, d.Now(), currentClientID); o != "" {
 		return o, nil
@@ -262,36 +278,284 @@ func redeem(ctx context.Context, d *edge.Deps, c *caller.Context, currentClientI
 		return outcomeClaimedByAnother, nil
 	}
 
-	if err := migrate(ctx, d, c, currentClientID, inv.ClientID, inv.ID); err != nil {
+	return migrate(ctx, d, c, migration{from: currentClientID, to: inv.ClientID, inviteID: inv.ID})
+}
+
+// migration is one redemption: the throwaway client, the invited one, and the invite. The three
+// flags say what an earlier try by the same account already got done.
+type migration struct {
+	from, to, inviteID         string
+	resumed, claimed, accepted bool
+}
+
+// The audit events a redemption leaves. Started is written before anything changes and redeemed
+// last, so a started row with no redeemed row is a redemption that stopped partway: it says who,
+// which invite and which throwaway, and it is what a retry picks up from. Unfinished is written on
+// top when something failed, if the database still answers, and says where things were left.
+const (
+	eventStarted    = "client_invite.redeem_started"
+	eventUnfinished = "client_invite.redeem_unfinished"
+	eventRedeemed   = "client_invite.redeemed"
+)
+
+// Where a failed redemption was left, for the unfinished row.
+const (
+	leftGivenBack   = "given_back"           // the account is on the throwaway and the code works again
+	leftOnTarget    = "account_not_returned" // the account is still on the invited record
+	leftInviteUsed  = "invite_not_reopened"  // the account went back, the invite still reads as used
+	leftCleanupOnly = "cleanup_failed"       // everything moved, the throwaway or a record is left
+)
+
+// findUnfinished finds a redemption of this invite that this same account began and that never
+// finished. Only two states can be one: the invite was accepted by this account, or the account
+// is on the invited record with the invite still open. Everything else costs no extra read.
+func findUnfinished(ctx context.Context, db *service.Client, c *caller.Context, inv inviteRow, currentClientID string) (migration, bool, error) {
+	m := migration{
+		from: currentClientID, to: inv.ClientID, inviteID: inv.ID,
+		resumed:  true,
+		claimed:  currentClientID == inv.ClientID,
+		accepted: set(inv.AcceptedAt) && inv.AcceptedAccountID != nil && *inv.AcceptedAccountID == c.AccountID,
+	}
+	if !m.accepted && (set(inv.AcceptedAt) || !m.claimed) {
+		return m, false, nil
+	}
+
+	var started []struct {
+		Metadata struct {
+			From string `json:"from_client_id"`
+		} `json:"metadata"`
+	}
+	if err := db.From("audit_event").Select("metadata").Eq("target_entity", "client_invite").Eq("target_id", inv.ID).
+		Eq("event_type", eventStarted).Eq("actor_user_id", c.PlatformUserID).
+		Order("created_at", false).Limit(1).Rows(ctx, &started); err != nil {
+		return m, false, fmt.Errorf("started lookup failed: %w", err)
+	}
+	if len(started) == 0 {
+		return m, false, nil
+	}
+	var redeemed []struct {
+		ID string `json:"id"`
+	}
+	if err := db.From("audit_event").Select("id").Eq("actor_user_id", c.PlatformUserID).
+		Eq("event_type", eventRedeemed).Eq("metadata->>invite_id", inv.ID).Limit(1).Rows(ctx, &redeemed); err != nil {
+		return m, false, fmt.Errorf("redeemed lookup failed: %w", err)
+	}
+	if len(redeemed) > 0 {
+		return m, false, nil
+	}
+	if m.claimed {
+		m.from = started[0].Metadata.From // the account no longer says which throwaway it came from
+	}
+	return m, m.from != "" && m.from != m.to, nil
+}
+
+// migrate moves the account, and everything the traveler entered, onto the target client.
+//
+// CLAIM FIRST. Two people can hold a good code for one record at the same moment, and only one
+// can have it. So the account pointer moves before anything else: the partial unique index
+// platform_user_client lets one of them through, and the other is refused with nothing of
+// theirs moved. The invite is accepted next, for the same reason. Then come the children, the
+// profile fields, the name and the cleanup.
+//
+// NOT ATOMIC: these are separate PostgREST round trips, so any of them can be the last. A failure
+// while the rows are moving gives the claim back, so the account is on the throwaway again with
+// some children moved. If that fails as well, or the process dies, or only the cleanup is left,
+// the started row lets the same account enter the same code again and carry on from where it
+// stopped (findUnfinished). Every step is safe to run twice. The throwaway is only disposed of at
+// the end. Rows moved before a failure that was given back stay on the invited record until the
+// retry; moving everything in one SQL transaction is the clean fix, and is open.
+func migrate(ctx context.Context, d *edge.Deps, c *caller.Context, m migration) (outcome, error) {
+	db := d.DB
+	if !m.claimed {
+		if err := audit.Write(ctx, db, c, m.event(eventStarted, "")); err != nil {
+			return "", err
+		}
+		if lost, err := claimClient(ctx, d, c, m.from, m.to); err != nil || lost != "" {
+			return lost, err
+		}
+	}
+
+	if !m.accepted {
+		// Only if still unaccepted: two tabs, or one impatient double-click, must not both win.
+		// Asking for the rows back is load-bearing: PostgREST does not error on an update that
+		// matches nothing, and the loser must not go on to write a second redeemed row.
+		var accepted []struct {
+			ID string `json:"id"`
+		}
+		if err := db.From("client_invite").Eq("id", m.inviteID).Is("accepted_at", nil).Select("id").
+			Update(ctx, js.O("accepted_at", js.ISOString(d.Now()), "accepted_account_id", c.AccountID), &accepted); err != nil {
+			giveBack(ctx, d, c, m, true)
+			return "", fmt.Errorf("invite accept failed: %w", err)
+		}
+		if len(accepted) == 0 {
+			giveBack(ctx, d, c, m, false)
+			return outcomeUsed, nil
+		}
+	}
+
+	moved, err := moveAndTidy(ctx, d, c, m)
+	if err != nil {
+		return "", err
+	}
+
+	// Ids and counts, never the code, its hash, or a field VALUE. After a resumed redemption the
+	// counts are what THIS try moved.
+	if err := audit.Write(ctx, db, c, audit.Spec{
+		EventType:    eventRedeemed,
+		TargetEntity: "client",
+		TargetID:     m.to,
+		Metadata: js.O(
+			"source", "onboarding-connect",
+			"invite_id", m.inviteID,
+			"from_client_id", m.from,
+			"migrated", js.O("travel_preference", moved.preferences, "companion", moved.companions, "travel_document", moved.documents),
+			"client_fields", moved.fields,
+			"resumed", m.resumed,
+		),
+	}); err != nil {
 		return "", err
 	}
 	return outcomeOK, nil
 }
 
-// migrate moves the account, and everything the traveler entered, onto the target client.
-//
-// NOT ATOMIC: these are separate PostgREST round trips. A failure partway leaves the account
-// on the throwaway with some children moved, and the traveler can retry: the invite is marked
-// accepted only at the end, so a half-finished redemption is a retryable one, not a burnt
-// code. The ORDER keeps every intermediate state recoverable: children, then profile fields,
-// then the account pointer, then the invite, then the cleanup.
-func migrate(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID, inviteID string) error {
+// event is an audit row about the redemption itself, by id only. The invite is named here, unlike
+// in recordAttempt, because this account held its code.
+func (m migration) event(eventType, state string) audit.Spec {
+	meta := js.O("source", "onboarding-connect", "invite_id", m.inviteID, "from_client_id", m.from, "to_client_id", m.to)
+	if state != "" {
+		meta = meta.Set("state", state)
+	}
+	return audit.Spec{EventType: eventType, TargetEntity: "client_invite", TargetID: m.inviteID, Metadata: meta}
+}
+
+// moveAndTidy brings the traveler's rows across and removes the throwaway. A resumed redemption
+// first asks how far the last one got, and leaves the throwaway alone when somebody else holds it.
+func moveAndTidy(ctx context.Context, d *edge.Deps, c *caller.Context, m migration) (moved movedCounts, err error) {
+	moved.fields = []string{}
+	gone := false
+	if m.resumed {
+		tidied, err := guard.AuditExists(ctx, d.DB, "client.disposed", "client", m.from)
+		if err != nil || tidied {
+			return moved, err
+		}
+		var holder, throwaway struct {
+			ID string `json:"id"`
+		}
+		held, err := d.DB.From("platform_user").Select("id").Eq("client_id", m.from).Neq("id", c.PlatformUserID).MaybeSingle(ctx, &holder)
+		if err != nil {
+			return moved, fmt.Errorf("throwaway holder read failed: %w", err)
+		}
+		if held {
+			return moved, nil
+		}
+		there, err := d.DB.From("client").Select("id").Eq("id", m.from).MaybeSingle(ctx, &throwaway)
+		if err != nil {
+			return moved, fmt.Errorf("throwaway read failed: %w", err)
+		}
+		gone = !there
+	}
+
+	if gone { // deleted last time, before its audit row was written
+		return moved, audit.Write(ctx, d.DB, c, disposedSpec(m.from))
+	}
+	if moved, err = carryOver(ctx, d, c, m.from, m.to); err != nil {
+		giveBack(ctx, d, c, m, true)
+		return moved, err
+	}
+	if err := disposeOf(ctx, d, c, m.from); err != nil {
+		after, cancel := afterwards(ctx)
+		defer cancel()
+		recordUnfinished(after, d, c, m, leftCleanupOnly)
+		return moved, err
+	}
+	return moved, nil
+}
+
+// claimClient points the account at the target, or says who got there first. "" is a claim won.
+func claimClient(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID string) (outcome, error) {
+	var claimed []struct {
+		ID string `json:"id"`
+	}
+	err := d.DB.From("platform_user").Eq("id", c.PlatformUserID).Eq("client_id", fromClientID).Select("id").
+		Update(ctx, js.O("client_id", toClientID, "updated_at", js.ISOString(d.Now())), &claimed)
+	var se *service.Error
+	switch {
+	case errors.As(err, &se) && se.Code == "23505":
+		return outcomeClaimedByAnother, nil
+	case err != nil:
+		return "", fmt.Errorf("account move failed: %w", err)
+	case len(claimed) == 0: // this account was connected from another tab since it was read
+		return outcomeAlreadyConnected, nil
+	}
+	return "", nil
+}
+
+// afterwards is a context for putting things right after a failure. It outlives the caller, since
+// their hanging up is one way to get here, and is short, since the account's turn is still held.
+func afterwards(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+}
+
+// giveBack undoes a claim after a failure: the account first, then the invite when this account
+// may have accepted it. A failure here is recorded and logged, not returned: the traveler reads
+// about the first one, and entering the code again picks up from wherever this got to.
+func giveBack(ctx context.Context, d *edge.Deps, c *caller.Context, m migration, reopen bool) {
+	ctx, cancel := afterwards(ctx)
+	defer cancel()
+	if err := d.DB.From("platform_user").Eq("id", c.PlatformUserID).Eq("client_id", m.to).
+		Update(ctx, js.O("client_id", m.from, "updated_at", js.ISOString(d.Now())), nil); err != nil {
+		d.Log.Error("onboarding-connect could not give the claim back", "db_code", dbCode(err))
+		recordUnfinished(ctx, d, c, m, leftOnTarget)
+		return // the account still holds the record, so the invite stays used
+	}
+	if reopen {
+		if err := d.DB.From("client_invite").Eq("id", m.inviteID).Eq("accepted_account_id", c.AccountID).
+			Update(ctx, js.O("accepted_at", nil, "accepted_account_id", nil), nil); err != nil {
+			d.Log.Error("onboarding-connect could not reopen the invite", "db_code", dbCode(err))
+			recordUnfinished(ctx, d, c, m, leftInviteUsed)
+			return
+		}
+	}
+	recordUnfinished(ctx, d, c, m, leftGivenBack)
+}
+
+// recordUnfinished says where a failed redemption was left. The started row is already there, so
+// losing this one loses detail and not the fact.
+func recordUnfinished(ctx context.Context, d *edge.Deps, c *caller.Context, m migration, state string) {
+	if err := audit.Write(ctx, d.DB, c, m.event(eventUnfinished, state)); err != nil {
+		d.Log.Error("onboarding-connect could not record an unfinished redemption", "state", state, "db_code", dbCode(err))
+	}
+}
+
+func dbCode(err error) string {
+	var se *service.Error
+	if errors.As(err, &se) {
+		return se.Code
+	}
+	return ""
+}
+
+// movedCounts is what carryOver moved, for the audit row.
+type movedCounts struct {
+	preferences, companions, documents int
+	fields                             []string
+}
+
+// carryOver brings what the traveler entered on the throwaway onto the target, and gives the
+// account the target's name.
+func carryOver(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID, toClientID string) (m movedCounts, err error) {
 	db := d.DB
-	prefs, err := mergePreferences(ctx, d, c, fromClientID, toClientID)
-	if err != nil {
-		return err
+	if m.preferences, err = mergePreferences(ctx, d, c, fromClientID, toClientID); err != nil {
+		return m, err
 	}
-	companions, err := repoint(ctx, db, "companion", fromClientID, toClientID)
-	if err != nil {
-		return err
+	if m.companions, err = repoint(ctx, db, "companion", fromClientID, toClientID); err != nil {
+		return m, err
 	}
-	documents, err := repoint(ctx, db, "travel_document", fromClientID, toClientID)
-	if err != nil {
-		return err
+	if m.documents, err = repoint(ctx, db, "travel_document", fromClientID, toClientID); err != nil {
+		return m, err
 	}
-	fields, err := rescueClientFields(ctx, d, c, fromClientID, toClientID)
-	if err != nil {
-		return err
+	if m.fields, err = rescueClientFields(ctx, d, c, fromClientID, toClientID); err != nil {
+		return m, err
 	}
 
 	// The advisor's spelling of the name wins, the precedent handle_user_email_confirmed()
@@ -301,46 +565,15 @@ func migrate(ctx context.Context, d *edge.Deps, c *caller.Context, fromClientID,
 		LastName  string `json:"last_name"`
 	}
 	if err := db.From("client").Select("first_name, last_name").Eq("id", toClientID).Single(ctx, &target); err != nil {
-		return fmt.Errorf("target read failed: %w", err)
+		return m, fmt.Errorf("target read failed: %w", err)
 	}
 	if err := db.From("platform_user").Eq("id", c.PlatformUserID).Update(ctx, js.O(
-		"client_id", toClientID,
 		"display_name", js.Trim(target.FirstName+" "+target.LastName),
 		"updated_at", js.ISOString(d.Now()),
 	), nil); err != nil {
-		return fmt.Errorf("account move failed: %w", err)
+		return m, fmt.Errorf("name update failed: %w", err)
 	}
-
-	// Only if still unaccepted: two tabs, or one impatient double-click, must not both win.
-	// Asking for the rows back is load-bearing: PostgREST does not error on an update that
-	// matches nothing, and the loser must not go on to write a second redeemed row.
-	var accepted []struct {
-		ID string `json:"id"`
-	}
-	if err := db.From("client_invite").Eq("id", inviteID).Is("accepted_at", nil).Select("id").
-		Update(ctx, js.O("accepted_at", js.ISOString(d.Now()), "accepted_account_id", c.AccountID), &accepted); err != nil {
-		return fmt.Errorf("invite accept failed: %w", err)
-	}
-	if len(accepted) == 0 {
-		return refusal(outcomeUsed)
-	}
-
-	if err := disposeOf(ctx, d, c, fromClientID); err != nil {
-		return err
-	}
-
-	// Ids and counts, never the code, its hash, or a field VALUE.
-	return audit.Write(ctx, db, c, audit.Spec{
-		EventType:    "client_invite.redeemed",
-		TargetEntity: "client",
-		TargetID:     toClientID,
-		Metadata: js.O(
-			"source", "onboarding-connect",
-			"from_client_id", fromClientID,
-			"migrated", js.O("travel_preference", prefs, "companion", companions, "travel_document", documents),
-			"client_fields", fields,
-		),
-	})
+	return m, nil
 }
 
 const preferenceColumns = "id, preferred_destinations, travel_styles, dietary_restrictions, dietary_notes, " +
@@ -530,18 +763,22 @@ func rescueClientFields(ctx context.Context, d *edge.Deps, c *caller.Context, fr
 	return fields, nil
 }
 
+func disposedSpec(throwawayID string) audit.Spec {
+	return audit.Spec{
+		EventType:    "client.disposed",
+		TargetEntity: "client",
+		TargetID:     throwawayID,
+		Metadata:     js.O("source", "onboarding-connect", "reason", "invite_redeemed"),
+	}
+}
+
 // disposeOf removes the client row the sign-up made: delete, falling back to archive on a
 // foreign key, as handle_user_email_confirmed() does. Audited WITH the deletion, not in the
 // closing summary: this sequence is not transactional, and a client row must never vanish
 // with no record.
 func disposeOf(ctx context.Context, d *edge.Deps, c *caller.Context, throwawayID string) error {
 	db := d.DB
-	_, err := audit.With(ctx, db, c, audit.Spec{
-		EventType:    "client.disposed",
-		TargetEntity: "client",
-		TargetID:     throwawayID,
-		Metadata:     js.O("source", "onboarding-connect", "reason", "invite_redeemed"),
-	}, func() (struct{}, error) {
+	_, err := audit.With(ctx, db, c, disposedSpec(throwawayID), func() (struct{}, error) {
 		err := db.From("client").Eq("id", throwawayID).Delete(ctx, nil)
 		if err == nil {
 			return struct{}{}, nil

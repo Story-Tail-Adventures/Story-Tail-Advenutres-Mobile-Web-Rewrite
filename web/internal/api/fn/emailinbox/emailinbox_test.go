@@ -363,6 +363,30 @@ func TestARunReadsRecordsMovesAndPurges(t *testing.T) {
 	}
 }
 
+// A reply by email has nobody at a form to ask again, so the words are kept and the number is
+// masked before the row is written (Data-Model §18.1a).
+func TestAnEmailedCardNumberIsMaskedBeforeItIsStored(t *testing.T) {
+	addr, _ := memServer(t, imap.CapMove, imap.CapUIDPlus)
+	token := email.NewToken()
+	seed(t, addr, "INBOX", time.Now(), reply(token))
+	rec := &fakeRecorder{token: token}
+	ru, _ := testRun(t, addr, rec)
+	if _, err := ru.readInbox(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.calls) != 1 {
+		t.Fatalf("recorded %d", len(rec.calls))
+	}
+	got, card := rec.calls[0].Body, testCard()
+	if carddigits.HasCardNumber(got) || strings.Contains(got, card) {
+		t.Error("the stored body still holds the card number")
+	}
+	// Four bullets, a space, the last four; the words around it stay.
+	if want := "Card \U00002022\U00002022\U00002022\U00002022 " + card[len(card)-4:] + "."; !strings.HasSuffix(got, want) || !strings.Contains(got, "sounds good to us") {
+		t.Errorf("stored %q", got)
+	}
+}
+
 func TestWithoutUIDPLUSNothingIsPurged(t *testing.T) {
 	addr, wire := memServer(t, imap.CapMove)
 	seed(t, addr, "Processed", time.Now().Add(-40*24*time.Hour), "Message-ID: <old-1@example.com>\n\nold\n")

@@ -1,10 +1,15 @@
 package onboardingcompanions
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 )
@@ -103,5 +108,124 @@ func TestParseCompanionRow(t *testing.T) {
 	}
 	if got := strings.Join(rowFields, ","); got != "date_of_birth,first_name,last_name,passport_country,passport_expiry,relationship,updated_at" {
 		t.Errorf("fields %s", got)
+	}
+}
+
+const companionID = "0195a2c0-1a00-7000-8000-000000000013"
+
+// list is a pretend database holding one companion and the audit rows about it.
+type list struct {
+	t         *testing.T
+	mu        sync.Mutex
+	owned     bool
+	archived  bool
+	audits    []string
+	auditDown int           // how many audit inserts to refuse first
+	slow      time.Duration // how long each call takes, as a network hop does
+}
+
+func (l *list) answer(w http.ResponseWriter, c apitest.Call) {
+	time.Sleep(l.slow)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if c.Table == "companion" && (c.Query.Get("id") != "eq."+companionID || c.Query.Get("client_id") != "eq."+apitest.ClientID) {
+		l.t.Errorf("%s companion without both ids: %v", c.Method, c.Query)
+	}
+	reply := `[]`
+	switch {
+	case c.Is("GET", "companion"):
+		if l.owned {
+			at := `null`
+			if l.archived {
+				at = `"2026-11-05T00:00:00Z"`
+			}
+			reply = `[{"id":"` + companionID + `","archived_at":` + at + `}]`
+		}
+	case c.Is("PATCH", "companion"):
+		if l.owned && !l.archived {
+			l.archived = true
+			reply = `[{"id":"` + companionID + `"}]`
+		}
+	case c.Is("GET", "audit_event"):
+		if c.Query.Get("event_type") != "eq.companion.archived" || c.Query.Get("target_id") != "eq."+companionID {
+			l.t.Errorf("looked for %v", c.Query)
+		}
+		if len(l.audits) > 0 {
+			reply = `[{"id":"a"}]`
+		}
+	case c.Is("POST", "audit_event"):
+		if l.auditDown > 0 {
+			l.auditDown--
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		l.audits = append(l.audits, c.Body)
+		w.WriteHeader(http.StatusCreated)
+		return
+	default:
+		apitest.Unexpected(l.t, w, c)
+		return
+	}
+	_, _ = io.WriteString(w, reply)
+}
+
+func (l *list) remove(t *testing.T) func() error {
+	d, _ := apitest.SignedInClient(t, time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC), l.answer)
+	return func() error {
+		_, err := apitest.Post(Func, d, `{"action":"remove","id":"`+companionID+`"}`)
+		return err
+	}
+}
+
+func TestRemoveCompanionNotOwnedIs404AndWritesNoAudit(t *testing.T) {
+	l := &list{t: t}
+	wantProblem(t, "not on their list, theirs or nobody's", l.remove(t)(), 404, "That companion is not on your list.")
+	if len(l.audits) != 0 {
+		t.Errorf("%d audit rows", len(l.audits))
+	}
+}
+
+func TestRemoveCompanionTwiceWritesOneAuditRow(t *testing.T) {
+	l := &list{t: t, owned: true}
+	remove := l.remove(t)
+	for i := 0; i < 2; i++ {
+		if err := remove(); err != nil {
+			t.Errorf("remove %d: %v", i+1, err)
+		}
+	}
+	if !l.archived || len(l.audits) != 1 {
+		t.Errorf("archived %v with %d audit rows", l.archived, len(l.audits))
+	}
+}
+
+// The archive landed and its audit row did not: the retry writes the row, once, and says that it
+// was written late.
+func TestRemoveCompanionRetryWritesTheMissingAuditRow(t *testing.T) {
+	l := &list{t: t, owned: true, auditDown: 1}
+	remove := l.remove(t)
+	if err := remove(); err == nil {
+		t.Error("a remove with no audit row answered fine")
+	}
+	for i := 0; i < 2; i++ {
+		if err := remove(); err != nil {
+			t.Errorf("retry %d: %v", i+1, err)
+		}
+	}
+	if len(l.audits) != 1 || !strings.Contains(l.audits[0], `"recorded_late":true`) {
+		t.Errorf("audits %v", l.audits)
+	}
+}
+
+func TestRemoveCompanionManyClicksAtOnceWriteOneAuditRow(t *testing.T) {
+	l := &list{t: t, owned: true, auditDown: 1, slow: time.Millisecond}
+	remove := l.remove(t)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = remove() }()
+	}
+	wg.Wait()
+	if len(l.audits) != 1 {
+		t.Errorf("%d audit rows", len(l.audits))
 	}
 }

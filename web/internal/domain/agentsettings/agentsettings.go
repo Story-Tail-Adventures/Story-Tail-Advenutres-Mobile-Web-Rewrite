@@ -23,7 +23,9 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 )
 
@@ -647,7 +649,8 @@ type AutoReply struct {
 }
 
 // ReadAutoReply is readAutoReply: on or off, and the words when on (Q21). Only
-// `{{return_date}}` may be filled.
+// `{{return_date}}` may be filled. The words are sent as a message, so a card number is refused
+// here as it is there (Data-Model §18.1a).
 func ReadAutoReply(enabled, text js.Value) (AutoReply, error) {
 	on := enabled.IsTrue()
 	if _, isBool := enabled.Bool(); !enabled.IsNullish() && !isBool {
@@ -663,6 +666,9 @@ func ReadAutoReply(enabled, text js.Value) (AutoReply, error) {
 	}
 	if js.Len(t) > MaxAutoReply {
 		return AutoReply{}, problem.BadRequest("An automatic reply can be up to " + strconv.Itoa(MaxAutoReply) + " characters.")
+	}
+	if carddigits.LooksLikePaymentCard(t) {
+		return AutoReply{}, problem.BadRequest(message.CardNumberRefusalAdvisor)
 	}
 	for _, m := range mergeField.FindAllStringSubmatch(t, -1) {
 		if m[1] != "return_date" {
