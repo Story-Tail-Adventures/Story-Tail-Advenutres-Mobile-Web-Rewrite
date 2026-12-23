@@ -68,14 +68,13 @@ type identityRow struct {
 	TimeZone    *string `json:"time_zone"`
 }
 
-// begin runs the (agent) layout's checks. done is true when it has already answered (a
-// redirect); the handler returns at once.
-func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
+// admit runs the (agent) layout's checks: signed in, an advisor, and a second factor used in
+// this session. done is true when it has already answered (a redirect).
+func admit(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
 	v.zoneName = defaultZone
 	st, ok := session.From(r.Context())
 	if !ok {
 		// No gate state at all: the development server with no Supabase.
-		v.chrome = shell.Chrome{Flash: web.TakeFlash(w, r, d.SecureCookies)}
 		return v, false
 	}
 	if !st.SignedIn {
@@ -100,6 +99,17 @@ func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, do
 			web.SeeOther(w, r, to)
 			return v, true
 		}
+	}
+	return v, false
+}
+
+// begin is admit plus what a page's frame shows: the advisor's initials and time zone, and any
+// waiting message. The handler returns at once when done is true.
+func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, done bool) {
+	if v, done = admit(w, r, d); done {
+		return v, true
+	}
+	if v.canRead() {
 		// NO FILTER, AND THAT IS DELIBERATE. platform_user carries a unique index on
 		// account_id (initial.sql) and its only SELECT policy is
 		// `account_id = auth.uid()` (auth_bridge.sql), so a signed-in visitor can see
@@ -110,7 +120,7 @@ func begin(w http.ResponseWriter, r *http.Request, d handlers.Deps) (v visit, do
 		// agentread, where the Postgres function scopes itself by current_agent_id(). The
 		// test double applies eq. filters (harness_test.go's matching), so a read added
 		// here later that forgets its filter will be caught.
-		row, found, err := supa.MaybeOne[identityRow](r.Context(), d.Supa, st.AccessToken, "platform_user",
+		row, found, err := supa.MaybeOne[identityRow](r.Context(), d.Supa, v.st.AccessToken, "platform_user",
 			supa.Q().Select("display_name,time_zone"))
 		if err != nil {
 			d.Log.Warn("agent identity read failed", "err", err)

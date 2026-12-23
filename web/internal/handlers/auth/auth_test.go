@@ -218,7 +218,7 @@ func TestResetUsesTheSessionNeverTheForm(t *testing.T) {
 	tok := token("u1", "aal1")
 	hn.f.user(tok, fakeUser{ID: "u1", Email: jordan})
 	c := hn.client()
-	c.signIn(t, jordan, jordanPW, tok)
+	c.openResetLink(t, tok)
 	hn.f.on("PUT /auth/v1/user", 200, map[string]any{"id": "u1"})
 	where(t, c.post("/reset-password", url.Values{"password": {"StillWaters22"}, "confirmPassword": {"StillWaters22"}, "email": {"victim@example.com"}}), 303, "/dashboard")
 	put := hn.f.seen("PUT /auth/v1/user")[0]

@@ -76,11 +76,18 @@ const (
 	iPaid            = "I've paid"
 	iPaidThanks      = "Thanks. Gyasi will check and mark it paid."
 	iPaidFailed      = "That didn't send. Try again in a moment, or message Gyasi."
+	iPaidRefused     = "That note didn't send. Please message your advisor to let them know you've paid."
 	iPaidAlreadyDone = "This one looks taken care of already. Message Gyasi if that's not right."
 )
 
-// paidFlash is shown on the page the post returns to.
-var paidFlash = web.NewFlash("client.paid.sent", iPaidThanks)
+// The three answers to "I've paid", shown on the page the post returns to. A note the API
+// refuses would be refused again (its words come from the milestone's label, not from the
+// traveler), so that answer points to the advisor instead of asking for another try.
+var (
+	paidFlash        = web.NewFlash("client.paid.sent", iPaidThanks)
+	paidFailedFlash  = web.NewFlash("client.paid.failed", iPaidFailed)
+	paidRefusedFlash = web.NewFlash("client.paid.refused", iPaidRefused)
+)
 
 // payBlockSlots are the slots a page carries for one pay block.
 func payBlockSlots(prefix string) []string {
@@ -186,11 +193,17 @@ func (a *area) mountPaid(rt *gate.Router) error {
 				MessageID: uuid.New(), TripID: tripID, Body: body,
 			},
 		})
-		if out := web.FromResult(res, iPaidFailed); out.SignIn {
+		out := web.FromResult(res, iPaidFailed)
+		switch {
+		case out.SignIn:
 			web.SeeOther(w, r, web.SignInURL(r))
 			return
-		} else if out.OK {
+		case out.OK:
 			web.SetFlash(w, paidFlash, a.SecureCookies)
+		case out.Status == http.StatusServiceUnavailable:
+			web.SetFlash(w, paidFailedFlash, a.SecureCookies)
+		default:
+			web.SetFlash(w, paidRefusedFlash, a.SecureCookies)
 		}
 		web.SeeOther(w, r, back)
 	}))

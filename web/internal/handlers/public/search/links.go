@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/content"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/gate"
 )
 
 // Link builders for the public surface, so pages never hand-roll query strings and the
@@ -40,7 +41,8 @@ type JoinLink struct {
 }
 
 // JoinHref is /join?intent=quote&trip=<slug>&next=/explore/<slug> (Screen Inventory 2.0.6).
-// A next that is not a same-origin path is dropped rather than carried as an open redirect.
+// A next that is not a same-origin path is dropped, by the same check the redirect itself
+// uses (gate.SafeNext), so a link never carries what the redirect would refuse.
 func JoinHref(l JoinLink) string {
 	var p params
 	if l.Intent != "" {
@@ -50,7 +52,7 @@ func JoinHref(l JoinLink) string {
 		p.set("trip", l.Trip)
 	}
 	if l.Next != "" {
-		if safe := safeNext(l.Next, ""); safe != "" {
+		if safe := gate.SafeNext(l.Next, ""); safe != "" {
 			p.set("next", safe)
 		}
 	}
@@ -65,7 +67,7 @@ func LoginHref(next string) string {
 	if next == "" {
 		return "/login"
 	}
-	if safe := safeNext(next, ""); safe != "" {
+	if safe := gate.SafeNext(next, ""); safe != "" {
 		return "/login?next=" + encodeURIComponent(safe)
 	}
 	return "/login"

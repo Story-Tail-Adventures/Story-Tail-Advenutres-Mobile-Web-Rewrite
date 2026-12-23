@@ -11,6 +11,8 @@
 package config
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -71,8 +73,8 @@ type Config struct {
 	// passes through to Supabase, as in Phase 1.
 	SupabaseServiceRoleKey string `json:"-"` // SUPABASE_SERVICE_ROLE_KEY
 	// CronSecret is the bearer pg_cron sends to the cron functions (ruling 13), checked in
-	// constant time. At least 32 characters in production: a short or placeholder value is
-	// how cruise-sync 401'd silently for weeks.
+	// constant time. At least 32 characters in production and nothing that reads as a
+	// placeholder (weakSecret): one of those is how cruise-sync 401'd silently for weeks.
 	CronSecret string `json:"-"` // STA_CRON_SECRET
 }
 
@@ -82,28 +84,36 @@ const minCronSecret = 32
 
 // Load reads the configuration through getenv (os.Getenv in main, a map in tests).
 // Every problem is reported at once, so a bad deploy shows the whole list.
+//
+// No error may show a value. It names the variable and the shape wanted: these lines go to the
+// host's log, and somebody may have pasted a key into the wrong box.
 func Load(getenv func(string) string) (Config, error) {
 	var errs []error
 	c := Config{}
 
-	switch v := strings.TrimSpace(getenv("STA_ENV")); v {
+	switch strings.TrimSpace(getenv("STA_ENV")) {
 	case "", string(Production):
 		c.Env = Production
 	case string(Development):
 		c.Env = Development
 	default:
 		// A typo must not land in a mode nobody chose.
-		errs = append(errs, fmt.Errorf("STA_ENV must be %q or %q, got %q", Production, Development, v))
+		errs = append(errs, fmt.Errorf("STA_ENV must be %q or %q", Production, Development))
 		c.Env = Production
 	}
 	prod := c.Env == Production
+	// Render sets RENDER on everything it runs. Development mode there would be a public
+	// site with the local-dev shortcuts open.
+	if !prod && strings.TrimSpace(getenv("RENDER")) != "" {
+		errs = append(errs, errors.New("STA_ENV must not be development on Render (the RENDER variable is set); leave it unset there"))
+	}
 
 	c.Port = strings.TrimSpace(getenv("PORT"))
 	if c.Port == "" {
 		c.Port = "8080"
 	}
 	if n, err := strconv.Atoi(c.Port); err != nil || n < 1 || n > 65535 {
-		errs = append(errs, fmt.Errorf("PORT must be a number from 1 to 65535, got %q", c.Port))
+		errs = append(errs, errors.New("PORT must be a number from 1 to 65535"))
 	}
 
 	c.SiteURL = strings.TrimRight(strings.TrimSpace(getenv("SITE_URL")), "/")
@@ -172,13 +182,13 @@ func Load(getenv func(string) string) (Config, error) {
 
 	c.GoogleAuthEnabled = getenv("AUTH_GOOGLE_ENABLED") == "true"
 	c.AppleAuthEnabled = getenv("AUTH_APPLE_ENABLED") == "true"
-	switch v := strings.ToLower(strings.TrimSpace(getenv("HOTEL_SEARCH_ENABLED"))); v {
+	switch strings.ToLower(strings.TrimSpace(getenv("HOTEL_SEARCH_ENABLED"))) {
 	case "", "true":
 		c.HotelSearchEnabled = true
 	case "false":
 		c.HotelSearchEnabled = false
 	default:
-		errs = append(errs, fmt.Errorf(`HOTEL_SEARCH_ENABLED must be "true" or "false", got %q`, v))
+		errs = append(errs, errors.New(`HOTEL_SEARCH_ENABLED must be "true" or "false"`))
 	}
 
 	// The GA4 measurement id. Empty means no analytics at all: no banner, no script, and
@@ -200,10 +210,177 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		if len(c.CronSecret) < minCronSecret {
 			errs = append(errs, fmt.Errorf("STA_CRON_SECRET must be at least %d characters in production", minCronSecret))
+		} else if why := weakSecret(c.CronSecret); why != "" {
+			errs = append(errs, fmt.Errorf("STA_CRON_SECRET %s; make one with openssl rand -hex 32", why))
 		}
+		for _, name := range notTheCronSecret {
+			if c.CronSecret != "" && c.CronSecret == strings.TrimSpace(getenv(name)) {
+				errs = append(errs, fmt.Errorf("STA_CRON_SECRET holds the same value as %s; it needs its own", name))
+			}
+		}
+		errs = append(errs, checkKeys(c.SupabaseAnonKey, c.SupabaseServiceRoleKey)...)
 	}
 
 	return c, errors.Join(errs...)
+}
+
+// notTheCronSecret are the settings the cron secret may not share a value with. Several are
+// read by the functions rather than held here, and two are sent to browsers.
+var notTheCronSecret = []string{
+	"SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_URL", "SITE_URL",
+	"SERPAPI_API_KEY", "STA_HOTEL_SEARCH_TOKEN", "STA_LEAD_FORM_KEY", "TRACK_CRUISES_API_KEY",
+	"EMAIL_SMTP_PASSWORD", "EMAIL_IMAP_PASSWORD", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY",
+}
+
+// checkKeys refuses a Supabase key that is not one of its slot's two real shapes: a token
+// whose role claim is the slot's, or the slot's own prefix. The anon key is the one the
+// visitor's session runs on, so a service key there would step around every row rule in the
+// database; a leftover placeholder would start a site on which nothing works.
+//
+// A false refusal takes the site down, so anything in one of those shapes is let through:
+// Supabase itself decides whether a key is good.
+func checkKeys(anon, service string) []error {
+	var errs []error
+	if anon != "" && anon == service {
+		errs = append(errs, errors.New("SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY hold the same key; each needs its own"))
+	}
+	for _, k := range []struct{ name, key, role, prefix, otherPrefix string }{
+		{"SUPABASE_ANON_KEY", anon, "anon", publishablePrefix, secretPrefix},
+		{"SUPABASE_SERVICE_ROLE_KEY", service, "service_role", secretPrefix, publishablePrefix},
+	} {
+		if k.key == "" {
+			continue // already reported as missing
+		}
+		if why := badKey(k.key, k.role, k.prefix, k.otherPrefix); why != "" {
+			errs = append(errs, fmt.Errorf("%s %s; it needs the project's %s key (three parts joined by dots, or starting %s)", k.name, why, k.role, k.prefix))
+		}
+	}
+	return errs
+}
+
+// The newer Supabase keys say which kind they are in their first letters.
+const (
+	publishablePrefix = "sb_publishable_"
+	secretPrefix      = "sb_secret_"
+)
+
+// The shortest each kind of key can be. Real ones are longer: 31 characters after the prefix,
+// and about 200 for a token.
+const (
+	minNewKey    = 20
+	minLegacyKey = 100
+)
+
+var keyChars = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// badKey says why a key cannot be the one its slot needs, or "". It never repeats the key.
+func badKey(key, role, prefix, otherPrefix string) string {
+	if strings.HasPrefix(key, otherPrefix) {
+		return "holds the other kind of key"
+	}
+	if rest, ok := strings.CutPrefix(key, prefix); ok {
+		switch {
+		case len(rest) < minNewKey:
+			return "is cut short"
+		case !keyChars.MatchString(rest), distinct(rest) < 3, hasPlaceholder(rest):
+			return "still looks like a placeholder"
+		}
+		return ""
+	}
+	got, ok := keyRole(key)
+	switch {
+	case !ok:
+		return "is not a Supabase key"
+	case got != role:
+		return "holds a key for another role"
+	case len(key) < minLegacyKey:
+		return "is cut short"
+	}
+	return ""
+}
+
+// keyRole is the role claim of a legacy Supabase key (a JWT: three parts, none empty). ok is
+// false for anything that is not one. The signature is not checked: this is a guard against a
+// mix-up, and Supabase itself decides what a key may do.
+func keyRole(key string) (role string, ok bool) {
+	parts := strings.Split(key, ".")
+	if len(parts) != 3 {
+		return "", false
+	}
+	var decoded [3][]byte
+	for i, p := range parts {
+		b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(p, "="))
+		if err != nil || len(b) == 0 {
+			return "", false
+		}
+		decoded[i] = b
+	}
+	var claims struct {
+		Role string `json:"role"`
+	}
+	if json.Unmarshal(decoded[1], &claims) != nil {
+		return "", false
+	}
+	return claims.Role, true
+}
+
+// minDistinct is how many different characters a real secret has at the very least. 64
+// random hex digits have 16, or close to it.
+const minDistinct = 8
+
+// maxPattern is the longest repeating pattern looked for: the 16 hex digits, over and over.
+const maxPattern = 16
+
+// placeholderWords are what a template or a person in a hurry leaves behind, with the "-",
+// "_" and spaces taken out. Each is too long to turn up by chance in a random secret.
+var placeholderWords = []string{
+	"changeme", "placeholder", "replaceme", "replacethis", "secrethere", "keyhere", "goeshere",
+	"yoursecret", "yourcronsecret", "youranonkey", "yourservice", "yourpublishable", "yourkey",
+	"0123456789", "1234567890",
+}
+
+func hasPlaceholder(s string) bool {
+	flat := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(s))
+	for _, w := range placeholderWords {
+		if strings.Contains(flat, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// distinct counts the different characters in s.
+func distinct(s string) int {
+	seen := map[rune]bool{}
+	for _, r := range s {
+		seen[r] = true
+	}
+	return len(seen)
+}
+
+// repeats reports whether s is one short pattern over and over, the last one maybe cut off.
+func repeats(s string) bool {
+	for n := 1; n <= maxPattern && n <= len(s)/2; n++ {
+		if s[n:] == s[:len(s)-n] {
+			return true
+		}
+	}
+	return false
+}
+
+// weakSecret says why a secret cannot be a real one, or "". It never repeats the value.
+func weakSecret(s string) string {
+	switch {
+	case strings.ContainsAny(s, "<> \t\r\n"):
+		return "has spaces or angle brackets in it"
+	case distinct(s) < minDistinct:
+		return fmt.Sprintf("uses fewer than %d different characters", minDistinct)
+	case repeats(s):
+		return "is one short pattern over and over"
+	case hasPlaceholder(s):
+		return "still looks like a placeholder"
+	}
+	return ""
 }
 
 // checkOrigin accepts a bare origin: scheme and host, no path, query or fragment. Production
@@ -211,27 +388,27 @@ func Load(getenv func(string) string) (Config, error) {
 func checkOrigin(raw string, prod bool) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("not a URL: %q", raw)
+		return errors.New("is not a URL")
 	}
-	if err := checkScheme(u, raw, prod, "origin"); err != nil {
+	if err := checkScheme(u, prod, "origin"); err != nil {
 		return err
 	}
 	if u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("must be an origin like https://example.com, got %q", raw)
+		return errors.New("must be an origin like https://example.com, with nothing after the host")
 	}
 	return checkHost(u.Hostname(), prod)
 }
 
 // checkScheme allows https everywhere and http only outside production. kind names the shape
 // in the error text ("origin" or "URL").
-func checkScheme(u *url.URL, raw string, prod bool, kind string) error {
+func checkScheme(u *url.URL, prod bool, kind string) error {
 	switch {
 	case u.Scheme == "https", u.Scheme == "http" && !prod:
 		return nil
 	case u.Scheme == "http":
-		return fmt.Errorf("must be https in production, got %q", raw)
+		return errors.New("must be https in production")
 	default:
-		return fmt.Errorf("must be an http(s) %s, got %q", kind, raw)
+		return fmt.Errorf("must be an http(s) %s", kind)
 	}
 }
 
@@ -240,9 +417,9 @@ func checkScheme(u *url.URL, raw string, prod bool, kind string) error {
 func checkURL(raw string, prod bool) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("not a URL: %q", raw)
+		return errors.New("is not a URL")
 	}
-	if err := checkScheme(u, raw, prod, "URL"); err != nil {
+	if err := checkScheme(u, prod, "URL"); err != nil {
 		return err
 	}
 	return checkHost(u.Hostname(), prod)
@@ -272,11 +449,11 @@ var reservedHosts = map[string]bool{
 // for a deploy (.github/workflows/deploy.yml says the same thing about its own).
 func checkHost(host string, prod bool) error {
 	if host == "" {
-		return fmt.Errorf("has no host")
+		return errors.New("has no host")
 	}
 	for _, label := range strings.Split(host, ".") {
 		if !hostLabel.MatchString(label) {
-			return fmt.Errorf("%q is not a hostname (bad label %q) — a leftover placeholder?", host, label)
+			return errors.New("the host is not a real hostname (letters, digits, hyphens and dots); a leftover placeholder?")
 		}
 	}
 	if !prod {
@@ -285,10 +462,10 @@ func checkHost(host string, prod bool) error {
 	// In production the origin is public, so it needs a name that can resolve: a dot, and
 	// not one of the names the RFCs reserve for documentation.
 	if !strings.Contains(host, ".") {
-		return fmt.Errorf("%q has no dot, so it cannot resolve in production — a leftover placeholder?", host)
+		return errors.New("the host has no dot, so it cannot resolve in production; a leftover placeholder?")
 	}
 	if reservedHosts[strings.ToLower(host)] {
-		return fmt.Errorf("%q is reserved for documentation and resolves nowhere", host)
+		return errors.New("the host is reserved for documentation and resolves nowhere")
 	}
 	return nil
 }

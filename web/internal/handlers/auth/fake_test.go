@@ -26,8 +26,21 @@ import (
 // Supabase: GoTrue, PostgREST and the function door. Every request it sees is recorded, so a
 // test can say what was (and was NOT) sent.
 
+// token is an ordinary session's access token: it began with a password an hour ago.
 func token(sub, aal string) string {
-	b, _ := json.Marshal(map[string]any{"sub": sub, "aal": aal, "exp": time.Now().Add(time.Hour).Unix()})
+	return tokenWith(sub, aal, "session-"+sub, amr("password", time.Hour))
+}
+
+// amr is one entry of the token's "amr" claim: how the session began, and how long ago.
+func amr(method string, ago time.Duration) map[string]any {
+	return map[string]any{"method": method, "timestamp": time.Now().Add(-ago).Unix()}
+}
+
+// tokenWith is an access token for one session, with the amr entries GoTrue would list.
+func tokenWith(sub, aal, sessionID string, entries ...map[string]any) string {
+	b, _ := json.Marshal(map[string]any{
+		"sub": sub, "aal": aal, "exp": time.Now().Add(time.Hour).Unix(), "session_id": sessionID, "amr": entries,
+	})
 	return "h." + base64.RawURLEncoding.EncodeToString(b) + ".s"
 }
 

@@ -128,6 +128,13 @@ hotel detail page — the terminal action is a quote request. Five empty states,
 §5's stale-data affordance when the response is served from cache and a budget-exhausted
 state that falls back to the curated catalog rather than erroring.
 
+**Search caps, ruled 2026-12-22.** Hotels mode runs at most 10 paid searches an hour for one
+visitor and 30 a day for the whole site, counting only searches the provider answered, and
+sends at most three times that many requests. Over the day's cap the page shows the
+budget-exhausted state, whose words fit a spent day and a spent month alike. Over the hour's cap it shows a sixth state, which says search will be
+ready again within the hour. Both keep Gyasi's picks and the way to message him. There is no
+cache, so the stale-data affordance above does not appear on the web.
+
 #### 2.0.5 Public Property / Cruise / Tour Detail
 **Purpose:** Full detail page for a search result, anonymously viewable.
 **Primary elements:** Same content as authenticated Detail screen (gallery, description, amenities, itinerary); "Favorite" and "Request a Quote" CTAs that prompt registration; "Message Gyasi without an account" link (opens a prefilled email — see the phase note).
@@ -263,7 +270,9 @@ from one network address gets a calm "Please try again a little later".
 
 #### 2.1.5 Reset Password Screen
 **Purpose:** Set a new password from a reset link.
-**Primary elements:** New password field; confirm password; strength meter; "Update password" CTA.
+**Primary elements:** New password field; confirm password; strength meter; "Update password" CTA. A "Current password" field comes first when the visitor did not arrive by a reset link (see below).
+**Who may change it:** *(Ruled 2026-12-22.)* Setting a new password asks for the current password, unless the session came from a reset link. On the web the server decides that from the auth server's own record of how the session began, never from a cookie or the address bar. A reset link counts for ten minutes, for one change, and only in the session it opened; it still counts after the second factor. Any other signed-in session must type the current password, and nothing changes until it is right. After five wrong tries in fifteen minutes on one account, the form stops checking and points to the reset link.
+**No password yet, or forgotten:** the same form has an "Email me a reset link instead" button. It mails the link to the account's own address and keeps the person signed in, which is the way through for somebody who joined with Google or an invite. No signed-in screen links here today.
 **Key actions:** Set new password.
 **Entry points:** Tapping the reset link from email.
 **Related screens:** Login.
@@ -548,6 +557,10 @@ from one network address gets a calm "Please try again a little later".
 > changes the milestone. Only the advisor marks a payment paid (§3.6.5), once it is checked
 > with the supplier. The message is sent through `trip-message`, the same audited path as any
 > client message, so no new write path is added.
+> If the note does not send, the page says so: *"That didn't send. Try again in a moment, or
+> message Gyasi."* when the service is down, and *"That note didn't send. Please message your
+> advisor to let them know you've paid."* when it was refused (for example, a label with a long
+> number in it).
 
 #### 2.2.4 Itinerary Viewer (Day-by-Day)
 **Purpose:** Present the trip itinerary in the brand-aligned, day-by-day format.
@@ -3717,6 +3730,10 @@ Preferences (3.12.3).
 >   sent to the web. A web notification already answered elsewhere is the advisor's to swipe.
 > - **An archived advisor is told nothing**, as they can read nothing.
 > - **A card number a client types** shows in a notification as "•••• 4242" only.
+> - **A refused card number is never drawn back (web).** When a message, internal note,
+>   automatic reply (§3.12) or lead note (§2.0.12, §3.8) does not send and holds what looks like
+>   a card number, the page comes back with a kind note and that box empty. Any other draft that
+>   does not send stays in the box.
 >
 > **Built (Android, Stage 3b PR 2).** FCM carries only the thread id and a count; the phone
 > reads the name, trip and first line over its own session (fetch on receipt), and falls back
@@ -3785,6 +3802,10 @@ Preferences (3.12.3).
 >   hole reads as a broken number (the same rule as §3.2.1's dropped deltas).
 > - **Every report's Export downloads that report's own table as CSV**, for the period on
 >   screen, and writes an `audit_event` row. It does not jump to the Export Center.
+> - **A download starts only from one of our own pages** (amended 2026-12-22, this section and
+>   §3.7.2): the Export buttons and the Export Center's form. A typed address, a bookmark or a
+>   link in an email gets a short note that points to the Export button, and nothing is
+>   exported or recorded.
 > - **Trip-grain reports count the advisor's own trips, not archived ones**; the
 >   ledger-grain ones follow the ledger. Money is USD only (BRD §3), so no report scopes or
 >   labels by currency beyond the one code.

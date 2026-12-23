@@ -201,6 +201,12 @@ func (wd *world) get(target string, headers ...[2]string) *httptest.ResponseReco
 	return wd.do(http.MethodGet, target, headers...)
 }
 
+// download is get, as the Export buttons ask: from one of this site's own pages.
+func (wd *world) download(target string) *httptest.ResponseRecorder {
+	wd.t.Helper()
+	return wd.get(target, [2]string{"Sec-Fetch-Site", "same-origin"})
+}
+
 func (wd *world) do(method, target string, headers ...[2]string) *httptest.ResponseRecorder {
 	wd.t.Helper()
 	req := httptest.NewRequest(method, target, nil)

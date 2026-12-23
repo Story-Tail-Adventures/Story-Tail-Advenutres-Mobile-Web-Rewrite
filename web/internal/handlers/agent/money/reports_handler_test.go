@@ -303,7 +303,7 @@ func TestReportDownload(t *testing.T) {
 	seedReports(wd)
 	wd.fake.functions["POST agent-report"] = reply{Status: 200, Body: `{"csv":"Month,Received\n","fileName":"revenue-2026.csv"}`}
 
-	rec := wd.get("/agent/reports/download?report=revenue&period=12mo&basis=received")
+	rec := wd.download("/agent/reports/download?report=revenue&period=12mo&basis=received")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the download answered %d", rec.Code)
 	}
@@ -332,7 +332,7 @@ func TestADownloadWithNoPeriodWhereThereIsNone(t *testing.T) {
 	seedReports(wd)
 	wd.fake.functions["POST agent-report"] = reply{Status: 200, Body: `{"csv":"a\n","fileName":"pipeline.csv"}`}
 	// A period is passed anyway, and must not be forwarded: the function refuses one.
-	wd.get("/agent/reports/download?report=pipeline&period=12mo")
+	wd.download("/agent/reports/download?report=pipeline&period=12mo")
 	if _, ok := wd.fake.calls[0].Body["period"]; ok {
 		t.Errorf("the pipeline export carried a period: %v", wd.fake.calls[0].Body)
 	}
@@ -343,7 +343,7 @@ func TestTheExportCenterDownload(t *testing.T) {
 	seedReports(wd)
 	wd.fake.functions["POST agent-report"] = reply{Status: 200, Body: `{"csv":"a\n","fileName":"clients.csv"}`}
 
-	wd.get("/agent/reports/download?type=clients&contact=1&from=2026-01-01&to=2026-10-21")
+	wd.download("/agent/reports/download?type=clients&contact=1&from=2026-01-01&to=2026-10-21")
 	body := wd.fake.calls[0].Body
 	if string(body["op"]) != `"center"` || string(body["type"]) != `"clients"` || string(body["includeContact"]) != "true" {
 		t.Errorf("the clients export was asked for %v", body)
@@ -354,7 +354,7 @@ func TestTheExportCenterDownload(t *testing.T) {
 	}
 
 	wd.fake.calls = nil
-	wd.get("/agent/reports/download?type=trips&from=marchish&to=2026-10-21&contact=1")
+	wd.download("/agent/reports/download?type=trips&from=marchish&to=2026-10-21&contact=1")
 	body = wd.fake.calls[0].Body
 	// A value that is not SHAPED like a date is dropped rather than passed on; one that is
 	// shaped right but impossible goes through, and the function refuses it in the words it
@@ -377,7 +377,7 @@ func TestADownloadRefusesWhatItDoesNotKnow(t *testing.T) {
 	} {
 		// A broken link, not a default: exporting a DIFFERENT report than the one asked for
 		// would be an audited file nobody wanted.
-		if rec := wd.get(target); rec.Code != http.StatusNotFound {
+		if rec := wd.download(target); rec.Code != http.StatusNotFound {
 			t.Errorf("%s answered %d", target, rec.Code)
 		}
 	}
@@ -391,7 +391,7 @@ func TestADownloadIsNotReachableFromAnotherSite(t *testing.T) {
 	seedReports(wd)
 	// Stricter than refusing "cross-site": a page on a sibling subdomain is "same-site", and
 	// an <img> there could otherwise run an audited export for a signed-in advisor.
-	for _, site := range []string{"cross-site", "same-site"} {
+	for _, site := range []string{"cross-site", "same-site", "none"} {
 		rec := wd.get("/agent/reports/download?report=revenue", [2]string{"Sec-Fetch-Site", site})
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("a %s request answered %d", site, rec.Code)
@@ -400,13 +400,10 @@ func TestADownloadIsNotReachableFromAnotherSite(t *testing.T) {
 	if len(wd.fake.calls) != 0 {
 		t.Errorf("a cross-site request reached the function: %+v", wd.fake.calls)
 	}
-	// The advisor's own click, and a bookmark, both go through.
+	// The advisor's own click goes through.
 	wd.fake.functions["POST agent-report"] = reply{Status: 200, Body: `{"csv":"a\n","fileName":"revenue.csv"}`}
-	for _, site := range []string{"same-origin", "none"} {
-		rec := wd.get("/agent/reports/download?report=revenue", [2]string{"Sec-Fetch-Site", site})
-		if rec.Code != http.StatusOK {
-			t.Errorf("a %s request answered %d", site, rec.Code)
-		}
+	if rec := wd.download("/agent/reports/download?report=revenue"); rec.Code != http.StatusOK {
+		t.Errorf("our own page's request answered %d", rec.Code)
 	}
 }
 
@@ -414,7 +411,7 @@ func TestADownloadShowsTheFunctionsOwnRefusal(t *testing.T) {
 	wd := newWorld(t)
 	seedReports(wd)
 	wd.fake.functions["POST agent-report"] = reply{Status: 400, Body: `{"detail":"The From date comes after the To date."}`}
-	rec := wd.get("/agent/reports/download?type=trips&from=2026-10-21&to=2026-01-01")
+	rec := wd.download("/agent/reports/download?type=trips&from=2026-10-21&to=2026-01-01")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("a refused export answered %d", rec.Code)
 	}
@@ -431,7 +428,7 @@ func TestADownloadThatChangedShapeIsAFailureNotABlankFile(t *testing.T) {
 	seedReports(wd)
 	for _, body := range []string{`{"csv":"a\n"}`, `{"fileName":"x.csv"}`, `{"csv":"a\n","fileName":"../x.csv"}`} {
 		wd.fake.functions["POST agent-report"] = reply{Status: 200, Body: body}
-		rec := wd.get("/agent/reports/download?report=revenue")
+		rec := wd.download("/agent/reports/download?report=revenue")
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s answered %d", body, rec.Code)
 		}
@@ -520,7 +517,7 @@ func TestEveryFunnelRowKeepsItsStoppedColumn(t *testing.T) {
 func TestAnEmptyTypeIsNotAFallthrough(t *testing.T) {
 	wd := newWorld(t)
 	seedReports(wd)
-	rec := wd.get("/agent/reports/download?type=&report=revenue")
+	rec := wd.download("/agent/reports/download?type=&report=revenue")
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("an empty type answered %d", rec.Code)
 	}

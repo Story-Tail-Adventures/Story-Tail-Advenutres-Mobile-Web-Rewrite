@@ -185,7 +185,7 @@ func (a *area) mountVerify(rt *gate.Router) error {
 				return
 			}
 		}
-		a.keepVerifier(w, p)
+		a.Sessions.KeepVerifier(w, p)
 		s.resendEmail, s.resendSent = email, true
 		show(w, r, http.StatusOK, s)
 	}))
@@ -235,7 +235,7 @@ func (a *area) mountVerify(rt *gate.Router) error {
 			show(w, r, statusFor(m), s)
 			return
 		}
-		a.keepVerifier(w, p)
+		a.Sessions.KeepVerifier(w, p)
 		s.changeSent = true
 		show(w, r, http.StatusOK, s)
 	}))

@@ -188,6 +188,7 @@ func (a *area) mountMessages(rt *gate.Router) error {
 			if out.Status == http.StatusServiceUnavailable {
 				msg = MessagesCopy.NewFailed
 			}
+			msg = web.RefusedDraft(msg, MessagesCopy.NewFailed, &body)
 			show(w, r, v, id, out.Status, body, msg)
 		default:
 			web.SeeOther(w, r, back)
@@ -486,6 +487,7 @@ func (a *area) mountMessageNew(rt *gate.Router) error {
 			if out.Status == http.StatusServiceUnavailable {
 				msg = MessagesCopy.NewFailed
 			}
+			msg = web.RefusedDraft(msg, MessagesCopy.NewFailed, &body)
 			show(w, r, v, out.Status, body, msg)
 		case reply.ConversationID != "":
 			// Into the thread it just created or appended to, because the screen it is

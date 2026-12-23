@@ -26,7 +26,8 @@ const (
 	copyNoDates      = "No dates yet"
 	copyArchivedTrip = "Archived"
 
-	copyExportFailed = "The export didn't come through. Go back and try again in a moment."
+	copyExportFailed   = "The export didn't come through. Go back and try again in a moment."
+	copyExportFromPage = "To keep your clients' details safe, downloads start from the Export button. Open the page and try it from there."
 
 	// ── §3.7.7 Forecast (FORECAST_COPY) ────────────────────────────────────────
 	copyStageInquiry   = "Inquiry"

@@ -21,20 +21,38 @@ import (
 // the request and shapes the response; it builds no CSV, so the formula-injection guard in
 // the function's own toCsv still writes every cell.
 //
-// A GET THAT WRITES AN AUDIT ROW, reached by plain links (never prefetched ones), refused
-// unless the browser says it came from here.
+// A GET THAT WRITES AN AUDIT ROW, reached by plain links and one plain form (never prefetched
+// ones), refused unless one of our own pages asked.
 
 // exportableReports are the six with a per-report Export. An unknown one is a broken link,
 // not a default: exporting a DIFFERENT report than the one asked for would be an audited
 // file nobody wanted.
 var exportableReports = []string{"revenue", "suppliers", "destinations", "clients", "funnel", "pipeline"}
 
-// allowedFetchSites: this origin's own pages, or a link the advisor typed or bookmarked
-// ("none"). Stricter than refusing "cross-site": a page on a sibling subdomain is
-// "same-site", and an <img> there could otherwise run an audited export for a signed-in
-// advisor. A browser too old to send the header is let through — the export still needs the
-// session.
-var allowedFetchSites = []string{"same-origin", "none"}
+// fromThisSite reports whether one of this site's own pages made the request; both downloads,
+// the ledger's and the reports', run only then. The browser's own word (Sec-Fetch-Site) is
+// final when it is there: "none", an address typed or opened from another app, is refused too,
+// because a link in an email looks the same. A browser too old to send it still names the page
+// it came from. secure is true when the site is served over https.
+func fromThisSite(r *http.Request, secure bool) bool {
+	if site, ok := r.Header["Sec-Fetch-Site"]; ok {
+		return len(site) == 1 && site[0] == "same-origin"
+	}
+	from := r.Header.Get("Origin")
+	if from == "" {
+		from = r.Header.Get("Referer")
+	}
+	u, err := url.Parse(from)
+	if err != nil || u.Host == "" || u.Host != r.Host {
+		return false
+	}
+	return u.Scheme == "https" || u.Scheme == "http" && !secure
+}
+
+// refuseExport says where a download starts from. Nothing was asked for and nothing recorded.
+func refuseExport(w http.ResponseWriter) {
+	exportWords(w, http.StatusForbidden, copyExportFromPage)
+}
 
 var csvFileName = regexp.MustCompile(`^[a-z0-9-]+\.csv$`)
 
@@ -45,12 +63,14 @@ type downloadReply struct {
 }
 
 func (a *app) serveReportDownload(w http.ResponseWriter, r *http.Request) {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && !slices.Contains(allowedFetchSites, site) {
-		w.Header().Set("Cache-Control", web.NoStore)
-		w.WriteHeader(http.StatusForbidden)
+	if !fromThisSite(r, a.d.SecureCookies) {
+		refuseExport(w)
 		return
 	}
-	st, _ := session.From(r.Context())
+	st, done := a.beginDownload(w, r)
+	if done {
+		return
+	}
 	q := r.URL.Query()
 
 	// §3.11.8 Export Center: `type`, plus From/To, plus the contact switch for Clients. The
@@ -115,12 +135,7 @@ func (a *app) sendExport(w http.ResponseWriter, r *http.Request, st session.Stat
 		// A refusal the function put in words (a reversed range, a missing date) is shown
 		// as it stands: this is a navigation, so the advisor is looking at the answer.
 		if res.Kind == api.Rejected && res.Detail != "" {
-			h := w.Header()
-			h.Set("Content-Type", "text/plain; charset=utf-8")
-			h.Set("Cache-Control", web.NoStore)
-			h.Set("X-Content-Type-Options", "nosniff")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(res.Detail))
+			exportWords(w, http.StatusBadRequest, res.Detail)
 			return
 		}
 		exportFailed(w)

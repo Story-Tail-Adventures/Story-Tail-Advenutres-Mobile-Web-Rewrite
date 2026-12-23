@@ -397,6 +397,9 @@ func (a *app) postLead(w http.ResponseWriter, r *http.Request) {
 	op := f.Get("op")
 	dialog := map[string]string{"close": "close", "delete_spam": "delete", "invite": "invite"}[op]
 	fail := func(msg string, status int) {
+		note := f.Get("note")
+		msg = web.RefusedDraft(msg, leadFailed, &note)
+		f.Set("note", note)
 		st := leadState{Message: msg}
 		if dialog != "" {
 			st = leadState{Dialog: dialog, Error: msg, Form: f}
@@ -619,7 +622,11 @@ func (a *app) postNewLead(w http.ResponseWriter, r *http.Request) {
 		if out.Status == http.StatusServiceUnavailable {
 			status = out.Status
 		}
-		a.renderNewLead(w, r, v, values, leadMessageOf(res), "", status)
+		note, phone := values.Get("note"), values.Get("phone")
+		msg := web.RefusedDraft(leadMessageOf(res), leadFailed, &note, &phone)
+		values.Set("note", note)
+		values.Set("phone", phone)
+		a.renderNewLead(w, r, v, values, msg, "", status)
 		return
 	}
 	var rep leadReply

@@ -50,7 +50,7 @@ func (a *area) mountSignOut(rt *gate.Router) error {
 			a.enrollments.drop(st.User.ID)
 		}
 		a.Sessions.End(w, r)
-		a.clearPKCE(w)
+		a.Sessions.ClearVerifier(w)
 		web.SeeOther(w, r, "/login")
 	}))
 	return nil

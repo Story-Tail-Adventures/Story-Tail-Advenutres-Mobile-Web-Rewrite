@@ -222,6 +222,39 @@ type Claims struct {
 	Sub string `json:"sub"`
 	Exp int64  `json:"exp"`
 	AAL string `json:"aal"` // "aal1" or "aal2"
+	// SessionID names the GoTrue session. It stays the same when the token is refreshed.
+	SessionID string `json:"session_id"`
+	AMR       AMR    `json:"amr"`
+}
+
+// AMR is the "amr" claim: how the session was authenticated, each with its time. GoTrue writes
+// objects ({"method":"recovery","timestamp":1766400000}).
+type AMR []AMREntry
+
+// AMREntry is one method, such as "password", "oauth", "recovery" or "totp".
+type AMREntry struct {
+	Method string
+	At     time.Time
+}
+
+// UnmarshalJSON keeps the entries it understands and skips the rest (a token hook may write
+// plain strings), so an odd entry never costs the caller the other claims.
+func (a *AMR) UnmarshalJSON(raw []byte) error {
+	*a = nil
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	for _, e := range entries {
+		var v struct {
+			Method    string `json:"method"`
+			Timestamp int64  `json:"timestamp"`
+		}
+		if json.Unmarshal(e, &v) == nil && v.Method != "" && v.Timestamp > 0 {
+			*a = append(*a, AMREntry{Method: v.Method, At: time.Unix(v.Timestamp, 0)})
+		}
+	}
+	return nil
 }
 
 // ReadClaims decodes an access token's payload WITHOUT checking its signature. Only read
