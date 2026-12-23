@@ -49,6 +49,9 @@ ALLOWED = {
     ("cvv", "web/internal/handlers/client/pages_test.go"),
     ("card number", "web/internal/handlers/client/trip_test.go"),
     ("cvv", "web/internal/handlers/client/trip_test.go"),
+    # Spots the API's card refusal so the page can empty the box, and the test that the note shows.
+    ("card number", "web/internal/web/draft.go"),
+    ("card number", "web/internal/handlers/public/carddraft_test.go"),
 }
 
 GO_TOKEN = re.compile(
