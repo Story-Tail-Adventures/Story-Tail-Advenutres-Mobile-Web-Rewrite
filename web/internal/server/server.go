@@ -95,7 +95,8 @@ func New(cfg config.Config, pagesFS, assetsFS fs.FS, log *slog.Logger) (http.Han
 		return nil, fmt.Errorf("loading pages: %w", err)
 	}
 
-	sc := supa.New(cfg.SupabaseURL, cfg.SupabaseAnonKey, nil)
+	transport := supabaseTransport()
+	sc := supa.New(cfg.SupabaseURL, cfg.SupabaseAnonKey, &http.Client{Timeout: supa.Timeout, Transport: transport})
 	// Secure everywhere but a local http:// server, where browsers would drop the cookie.
 	secure := cfg.Env == config.Production || strings.HasPrefix(cfg.SiteURL, "https://")
 	sessions := session.NewManager(sc, secure, log)
@@ -116,6 +117,7 @@ func New(cfg config.Config, pagesFS, assetsFS fs.FS, log *slog.Logger) (http.Han
 		SearchToken:    cfg.HotelSearchToken,
 		ServiceRoleKey: cfg.SupabaseServiceRoleKey,
 		CronSecret:     cfg.CronSecret,
+		Transport:      transport,
 	}, nil, log)
 	rt.Public("/functions/v1/{name}", registry)
 
