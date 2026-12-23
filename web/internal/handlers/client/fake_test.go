@@ -63,6 +63,8 @@ type fake struct {
 	// base is the fake's own URL, which is also the Supabase URL the server is configured
 	// with — so a storage redirect can be checked against it.
 	base string
+	// around, when set, sees every call before it is answered and says when to answer it.
+	around func(r *http.Request, answer func())
 }
 
 func newFake() *fake {
@@ -99,6 +101,17 @@ func (f *fake) failTable(table string) {
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	around := f.around
+	f.mu.Unlock()
+	if around != nil {
+		around(r, func() { f.answer(w, r) })
+		return
+	}
+	f.answer(w, r)
+}
+
+func (f *fake) answer(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
@@ -139,6 +152,10 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	case r.URL.Path == "/rest/v1/platform_user":
+		if f.failing["platform_user"] {
+			send(500, map[string]any{"message": "boom"})
+			return
+		}
 		row := map[string]any{"role": f.role, "onboarding_step": nil,
 			"onboarding_completed_at": "2026-01-01T00:00:00Z", "id": "pu-1", "time_zone": "America/New_York"}
 		if f.step != "" {

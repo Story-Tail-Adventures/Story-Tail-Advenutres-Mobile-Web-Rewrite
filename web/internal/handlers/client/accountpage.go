@@ -52,7 +52,7 @@ func (a *area) mountAccount(rt *gate.Router) error {
 		d := tmpl.New()
 		initials := overview.Initials
 		if initials == "" {
-			initials = v.initials
+			initials = v.initials()
 		}
 		d.Text("initials", initials)
 		d.Text("name", overview.DisplayName)

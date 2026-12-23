@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,17 @@ type tripDetailRow struct {
 	RefundStatus       *string `json:"refund_status"`
 }
 
+// The days and activities of a trip's itinerary are found by the trip itself, through the
+// itinerary they belong to, so they can be read beside the itinerary instead of after it. The
+// embed is an inner join (a day whose itinerary is not this trip's is not returned), and each
+// table's own policy still applies: only a published itinerary's days come back.
+const (
+	dayTripEmbed       = "itinerary!inner(trip_id)"
+	dayTripColumn      = "itinerary.trip_id"
+	activityTripEmbed  = "itinerary_day!inner(itinerary!inner(trip_id))"
+	activityTripColumn = "itinerary_day.itinerary.trip_id"
+)
+
 type countRow struct {
 	ID string `json:"id"`
 }
@@ -66,28 +78,77 @@ func (a *area) loadTripDetail(ctx context.Context, token, tripID, today string) 
 		RefundStatus:       text(row.RefundStatus),
 	}
 
-	if it, found, err := supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
-		supa.Q().Select("id,intro_note,closing_note,published_at").Eq("trip_id", tripID)); err != nil {
-		a.Log.Warn("client: itinerary read failed", "err", err)
-	} else if found {
+	// The trip is theirs, so what hangs off it can be read together. Each of these may fail
+	// alone: the page then does without that one thing, and says nothing false about it.
+	var (
+		it         itineraryRow
+		itFound    bool
+		itErr      error
+		days       []countRow
+		daysErr    error
+		milestones []milestoneRow
+	)
+	together(
+		func() {
+			it, itFound, itErr = supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
+				supa.Q().Select("id,intro_note,closing_note,published_at").Eq("trip_id", tripID))
+		},
+		func() {
+			days, daysErr = supa.Select[countRow](ctx, a.Supa, token, "itinerary_day",
+				supa.Q().Select("id,"+dayTripEmbed).Eq(dayTripColumn, tripID))
+		},
+		func() {
+			var err error
+			milestones, err = supa.Select[milestoneRow](ctx, a.Supa, token, "payment_milestone",
+				supa.Q().Select("id,kind,label,amount_cents,paid_cents,currency,due_date,status,order_index,pay_url").
+					Eq("trip_id", tripID).Order("order_index", true))
+			if err != nil {
+				a.Log.Warn("client: milestones read failed", "err", err)
+			}
+		},
+		func() {
+			if components, err := supa.Select[countRow](ctx, a.Supa, token, "trip_component",
+				supa.Q().Select("id").Eq("trip_id", tripID)); err != nil {
+				a.Log.Warn("client: components read failed", "err", err)
+			} else {
+				d.ComponentCount = len(components)
+			}
+		},
+		func() {
+			if documents, err := supa.Select[countRow](ctx, a.Supa, token, "document",
+				supa.Q().Select("id").Eq("trip_id", tripID)); err != nil {
+				a.Log.Warn("client: documents count read failed", "err", err)
+			} else {
+				d.DocumentCount = len(documents)
+			}
+		},
+		func() {
+			if conversations, err := supa.Select[conversationIDRow](ctx, a.Supa, token, "conversation",
+				supa.Q().Select("id,client_unread_count").Eq("trip_id", tripID).Limit(1)); err != nil {
+				a.Log.Warn("client: conversation read failed", "err", err)
+			} else if len(conversations) > 0 {
+				d.ConversationID = conversations[0].ID
+				if n := conversations[0].ClientUnreadCount; n != nil {
+					d.UnreadCount = *n
+				}
+			}
+		},
+	)
+
+	if itErr != nil {
+		a.Log.Warn("client: itinerary read failed", "err", itErr)
+	} else if itFound {
 		d.IntroNote, d.ClosingNote = text(it.IntroNote), text(it.ClosingNote)
 		d.ItineraryReady = text(it.PublishedAt) != ""
-		if d.ItineraryReady {
-			days, err := supa.Select[countRow](ctx, a.Supa, token, "itinerary_day",
-				supa.Q().Select("id").Eq("itinerary_id", it.ID))
-			if err != nil {
-				a.Log.Warn("client: itinerary day count read failed", "err", err)
-			}
-			d.DayCount = len(days)
+	}
+	// The days of an itinerary that is not published do not count.
+	if d.ItineraryReady {
+		if daysErr != nil {
+			a.Log.Warn("client: itinerary day count read failed", "err", daysErr)
 		}
+		d.DayCount = len(days)
 	}
 
-	milestones, err := supa.Select[milestoneRow](ctx, a.Supa, token, "payment_milestone",
-		supa.Q().Select("id,kind,label,amount_cents,paid_cents,currency,due_date,status,order_index,pay_url").
-			Eq("trip_id", tripID).Order("order_index", true))
-	if err != nil {
-		a.Log.Warn("client: milestones read failed", "err", err)
-	}
 	nextUnpaidDue := ""
 	for _, m := range milestones {
 		view := m.view(tripID, today)
@@ -95,30 +156,6 @@ func (a *area) loadTripDetail(ctx context.Context, token, tripID, today string) 
 			nextUnpaidDue = view.DueDate
 		}
 		d.Milestones = append(d.Milestones, view)
-	}
-
-	if components, err := supa.Select[countRow](ctx, a.Supa, token, "trip_component",
-		supa.Q().Select("id").Eq("trip_id", tripID)); err != nil {
-		a.Log.Warn("client: components read failed", "err", err)
-	} else {
-		d.ComponentCount = len(components)
-	}
-
-	if documents, err := supa.Select[countRow](ctx, a.Supa, token, "document",
-		supa.Q().Select("id").Eq("trip_id", tripID)); err != nil {
-		a.Log.Warn("client: documents count read failed", "err", err)
-	} else {
-		d.DocumentCount = len(documents)
-	}
-
-	if conversations, err := supa.Select[conversationIDRow](ctx, a.Supa, token, "conversation",
-		supa.Q().Select("id,client_unread_count").Eq("trip_id", tripID).Limit(1)); err != nil {
-		a.Log.Warn("client: conversation read failed", "err", err)
-	} else if len(conversations) > 0 {
-		d.ConversationID = conversations[0].ID
-		if n := conversations[0].ClientUnreadCount; n != nil {
-			d.UnreadCount = *n
-		}
 	}
 
 	d.Trip = row.tripRow.view(today, nextUnpaidDue)
@@ -216,10 +253,6 @@ type componentRow struct {
 	Confirmation *string `json:"confirmation_number"`
 }
 
-type emergencyRow struct {
-	EmergencyContact *emergencyContact `json:"emergency_contact"`
-}
-
 // emergencyContact is client.emergency_contact, jsonb with no CHECK on its shape.
 type emergencyContact struct {
 	Name         *string `json:"name"`
@@ -230,6 +263,9 @@ type emergencyContact struct {
 // loadItinerary reads a trip's published itinerary. found is false when the trip is not
 // this traveler's, or when there is no itinerary row at all — which is the "not published
 // yet" state and not an error.
+//
+// Emergency is not filled here: it is on the traveler's own client row, which the page's gate
+// is already reading.
 func (a *area) loadItinerary(ctx context.Context, token, tripID, today string) (*Itinerary, bool, error) {
 	trips, err := supa.Select[tripRow](ctx, a.Supa, token, "trip",
 		supa.Q().Select(tripColumns).Eq("id", tripID).Limit(1))
@@ -241,13 +277,53 @@ func (a *area) loadItinerary(ctx context.Context, token, tripID, today string) (
 	}
 	t := trips[0]
 
-	it, found, err := supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
-		supa.Q().Select("id,intro_note,closing_note,published_at").Eq("trip_id", tripID))
-	if err != nil {
-		return nil, false, err
-	}
-	if !found {
+	// The trip is theirs, so the rest is read together and then judged in the order it always
+	// was: no itinerary first, then the days, then the parts the page can do without. Without
+	// an itinerary there is no page for the others, so they stop.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		it            itineraryRow
+		found         bool
+		itErr         error
+		dayRows       []itineraryDayRow
+		daysErr       error
+		activities    []activityRow
+		activitiesErr error
+		components    []componentRow
+		componentsErr error
+	)
+	together(
+		func() {
+			it, found, itErr = supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
+				supa.Q().Select("id,intro_note,closing_note,published_at").Eq("trip_id", tripID))
+			if itErr != nil || !found {
+				cancel()
+			}
+		},
+		func() {
+			dayRows, daysErr = supa.Select[itineraryDayRow](ctx, a.Supa, token, "itinerary_day",
+				supa.Q().Select("id,day_number,date,label,summary,weather_forecast,"+dayTripEmbed).
+					Eq(dayTripColumn, tripID).Order("day_number", true))
+		},
+		func() {
+			activities, activitiesErr = supa.Select[activityRow](ctx, a.Supa, token, "itinerary_activity",
+				supa.Q().Select("id,itinerary_day_id,block,start_time,end_time,title,body,location,"+
+					"address,phone,confirmation_number,gyasis_tip,order_index,"+activityTripEmbed).
+					Eq(activityTripColumn, tripID).Order("order_index", true))
+		},
+		func() {
+			components, componentsErr = supa.Select[componentRow](ctx, a.Supa, token, "trip_component",
+				supa.Q().Select("kind,confirmation_number").Eq("trip_id", tripID))
+		},
+	)
+	switch {
+	case itErr != nil:
+		return nil, false, itErr
+	case !found:
 		return nil, false, nil
+	case daysErr != nil:
+		return nil, false, daysErr
 	}
 
 	p := StatusPresentation(TripStatus(t.Status), today, "")
@@ -261,34 +337,17 @@ func (a *area) loadItinerary(ctx context.Context, token, tripID, today string) (
 		out.TravelerCount = *t.TravelerCount
 	}
 
-	dayRows, err := supa.Select[itineraryDayRow](ctx, a.Supa, token, "itinerary_day",
-		supa.Q().Select("id,day_number,date,label,summary,weather_forecast").
-			Eq("itinerary_id", it.ID).Order("day_number", true))
-	if err != nil {
-		return nil, false, err
+	if activitiesErr != nil && len(dayRows) > 0 {
+		a.Log.Warn("client: activities read failed", "err", activitiesErr)
 	}
-
 	byDay := map[string][]Activity{}
-	if len(dayRows) > 0 {
-		ids := make([]string, 0, len(dayRows))
-		for _, d := range dayRows {
-			ids = append(ids, d.ID)
-		}
-		activities, err := supa.Select[activityRow](ctx, a.Supa, token, "itinerary_activity",
-			supa.Q().Select("id,itinerary_day_id,block,start_time,end_time,title,body,location,"+
-				"address,phone,confirmation_number,gyasis_tip,order_index").
-				In("itinerary_day_id", ids...).Order("order_index", true))
-		if err != nil {
-			a.Log.Warn("client: activities read failed", "err", err)
-		}
-		for _, r := range activities {
-			byDay[r.DayID] = append(byDay[r.DayID], Activity{
-				ID: r.ID, Block: r.Block, StartTime: text(r.StartTime), EndTime: text(r.EndTime),
-				Title: r.Title, Body: text(r.Body), Location: text(r.Location),
-				Address: text(r.Address), Phone: text(r.Phone),
-				Confirmation: text(r.Confirmation), GyasisTip: text(r.GyasisTip),
-			})
-		}
+	for _, r := range activities {
+		byDay[r.DayID] = append(byDay[r.DayID], Activity{
+			ID: r.ID, Block: r.Block, StartTime: text(r.StartTime), EndTime: text(r.EndTime),
+			Title: r.Title, Body: text(r.Body), Location: text(r.Location),
+			Address: text(r.Address), Phone: text(r.Phone),
+			Confirmation: text(r.Confirmation), GyasisTip: text(r.GyasisTip),
+		})
 	}
 
 	for _, d := range dayRows {
@@ -302,25 +361,31 @@ func (a *area) loadItinerary(ctx context.Context, token, tripID, today string) (
 		out.Days = append(out.Days, day)
 	}
 
-	if components, err := supa.Select[componentRow](ctx, a.Supa, token, "trip_component",
-		supa.Q().Select("kind,confirmation_number").Eq("trip_id", tripID)); err != nil {
-		a.Log.Warn("client: components read failed", "err", err)
-	} else {
-		for _, c := range components {
-			out.ComponentKinds = append(out.ComponentKinds, c.Kind)
-			if c.Kind == "insurance" {
-				out.InsuranceRef = text(c.Confirmation)
-			}
+	if componentsErr != nil {
+		a.Log.Warn("client: components read failed", "err", componentsErr)
+	}
+	for _, c := range components {
+		out.ComponentKinds = append(out.ComponentKinds, c.Kind)
+		if c.Kind == "insurance" {
+			out.InsuranceRef = text(c.Confirmation)
 		}
 	}
-
-	if row, found, err := supa.MaybeOne[emergencyRow](ctx, a.Supa, token, "client",
-		supa.Q().Select("emergency_contact")); err != nil {
-		a.Log.Warn("client: emergency contact read failed", "err", err)
-	} else if found {
-		out.Emergency = row.EmergencyContact
-	}
 	return out, true, nil
+}
+
+// emergency reads the contact off the traveler's own client row, or nil.
+func (a *area) emergency(v visitor) *emergencyContact {
+	raw := v.own().EmergencyContact
+	if len(raw) == 0 {
+		return nil
+	}
+	var c *emergencyContact
+	if json.Unmarshal(raw, &c) != nil {
+		// Never the error: it can quote the contact.
+		a.Log.Warn("client: emergency contact has an odd shape")
+		return nil
+	}
+	return c
 }
 
 // Day finds one day by its number.

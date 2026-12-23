@@ -267,14 +267,39 @@ type senderRow struct {
 // loadDashboard ports loadDashboard. The trip read is the one that decides whether the page
 // can render at all; the reads after it are each allowed to come back empty without taking
 // the page down, because a dashboard missing its payment card is still a dashboard.
+//
+// The newest message has nothing to do with which trip is next, so it is read beside the
+// trips, and the next trip's payment and itinerary are read beside each other once the trips
+// say which trip that is.
 func (a *area) loadDashboard(ctx context.Context, token, today string) (*Dashboard, error) {
-	rows, err := supa.Select[tripRow](ctx, a.Supa, token, "trip",
-		supa.Q().Select(tripColumns).Order("start_date", true))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	d := &Dashboard{}
+	var latest *LatestMessage
+	var err error
+	together(
+		func() { latest = a.latestMessage(ctx, token) },
+		func() {
+			if err = a.loadDashboardTrips(ctx, token, today, d); err != nil {
+				cancel() // no page to put a message on
+			}
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
+	d.LatestMessage = latest
+	return d, nil
+}
 
-	d := &Dashboard{}
+// loadDashboardTrips fills everything on the dashboard that hangs off the trips.
+func (a *area) loadDashboardTrips(ctx context.Context, token, today string, d *Dashboard) error {
+	rows, err := supa.Select[tripRow](ctx, a.Supa, token, "trip",
+		supa.Q().Select(tripColumns).Order("start_date", true))
+	if err != nil {
+		return err
+	}
+
 	// The hero is the trip they are ON if there is one, whatever is booked after it;
 	// otherwise the first active trip in date order.
 	var upcoming *tripRow
@@ -291,15 +316,21 @@ func (a *area) loadDashboard(ctx context.Context, token, today string) (*Dashboa
 
 	nextUnpaidDue := ""
 	if upcoming != nil {
-		if m := a.nextMilestone(ctx, token, upcoming.ID, today); m != nil {
-			d.NextPayment, nextUnpaidDue = m, m.DueDate
-		}
-		if it, found, err := supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
-			supa.Q().Select("id,published_at").Eq("trip_id", upcoming.ID)); err != nil {
-			a.Log.Warn("client: itinerary read failed", "err", err)
-		} else if found {
-			d.ItineraryReady = text(it.PublishedAt) != ""
-		}
+		together(
+			func() {
+				if m := a.nextMilestone(ctx, token, upcoming.ID, today); m != nil {
+					d.NextPayment, nextUnpaidDue = m, m.DueDate
+				}
+			},
+			func() {
+				if it, found, err := supa.MaybeOne[itineraryRow](ctx, a.Supa, token, "itinerary",
+					supa.Q().Select("id,published_at").Eq("trip_id", upcoming.ID)); err != nil {
+					a.Log.Warn("client: itinerary read failed", "err", err)
+				} else if found {
+					d.ItineraryReady = text(it.PublishedAt) != ""
+				}
+			},
+		)
 		v := upcoming.view(today, nextUnpaidDue)
 		d.Upcoming = &v
 	}
@@ -314,9 +345,7 @@ func (a *area) loadDashboard(ctx context.Context, token, today string) (*Dashboa
 	}
 	// Past trips read newest first, the reverse of the ascending read.
 	slices.Reverse(d.Past)
-
-	d.LatestMessage = a.latestMessage(ctx, token)
-	return d, nil
+	return nil
 }
 
 // nextMilestone is the earliest unpaid milestone on a trip, or nil.
@@ -358,7 +387,9 @@ func (a *area) latestMessage(ctx context.Context, token string) *LatestMessage {
 		supa.Q().Select("id,trip_id,last_message_preview,last_message_at,client_unread_count").
 			Order("last_message_at", false).Limit(1))
 	if err != nil {
-		a.Log.Warn("client: conversation read failed", "err", err)
+		if ctx.Err() == nil { // the dashboard gave up on its trips first
+			a.Log.Warn("client: conversation read failed", "err", err)
+		}
 		return nil
 	}
 	if len(rows) == 0 || text(rows[0].LastMessagePreview) == "" {

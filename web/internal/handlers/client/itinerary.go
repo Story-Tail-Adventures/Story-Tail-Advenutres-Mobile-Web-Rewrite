@@ -101,7 +101,7 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 	}
 
 	rt.Protected("GET /trips/{tripId}/itinerary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v, ok := a.enter(w, r)
+		v, ok := a.enterReading(w, r, clientNameColumns+",emergency_contact")
 		if !ok {
 			return
 		}
@@ -120,6 +120,8 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 			a.itineraryMissing(w, r, v, d, tripID, http.StatusOK, itinNotPublishedTitle, itinNotPublishedBody)
 			return
 		}
+
+		it.Emergency = a.emergency(v)
 
 		d.Remove("not-ready")
 		d.Keep("body")
