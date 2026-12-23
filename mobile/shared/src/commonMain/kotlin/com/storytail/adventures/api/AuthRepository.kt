@@ -4,6 +4,7 @@ import com.storytail.adventures.config.SupabaseConfig
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.OtpType
+import io.github.jan.supabase.auth.SignOutScope
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.mfa.AuthenticatorAssuranceLevel
 import io.github.jan.supabase.auth.mfa.FactorType
@@ -15,6 +16,7 @@ import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.functions.Functions
 import io.github.jan.supabase.postgrest.Postgrest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -27,8 +29,10 @@ import kotlinx.serialization.json.buildJsonObject
  * Everything the app needs from Supabase Auth.
  *
  * Session persistence and token refresh are supabase-kt's job (SharedPreferences on
- * Android, NSUserDefaults on iOS). When agent accounts land, swap in an
- * EncryptedSharedPreferences-backed session manager — agent sessions reach client PII.
+ * Android, NSUserDefaults on iOS). On Android that file is kept out of backups and
+ * phone-to-phone transfer (androidApp's backup_rules.xml and data_extraction_rules.xml).
+ * It is NOT encrypted at rest on either platform. Agent sessions reach client PII, so a
+ * session manager backed by the Android Keystore and the iOS Keychain is still owed.
  *
  * The web twin is the set of server actions under web/app/(auth)/ plus web/lib/auth/. The
  * rules that MUST hold on both sides are marked below; they are security properties, not
@@ -68,6 +72,7 @@ interface AuthRepository {
     /** How far through authentication this session is. Mirrors the web proxy's gate. */
     fun assurance(): Assurance
 
+    /** Always signs this phone out, even when the server cannot be reached. */
     suspend fun signOut(): Result<Unit>
 }
 
@@ -263,9 +268,24 @@ class SupabaseAuthRepository(private val client: SupabaseClient) : AuthRepositor
         }
     }
 
-    override suspend fun signOut(): Result<Unit> =
-        runCatching { client.auth.signOut() }
+    /**
+     * Clears this phone FIRST, then tells the server with the token held in memory.
+     *
+     * supabase-kt's own signOut waits for the server before it clears, so an app closed during
+     * that wait, or a phone with no network, would stay signed in. The server's answer changes
+     * nothing here: if it never hears, its half lasts until it expires. Fails only if this phone
+     * could not be cleared.
+     *
+     * NonCancellable, and around both steps: clearing takes the signed-in screens away, and the
+     * caller's scope goes with them while the request is still on its way.
+     */
+    override suspend fun signOut(): Result<Unit> = withContext(NonCancellable) {
+        val token = client.auth.currentAccessTokenOrNull()
+        val cleared = runCatching { client.auth.clearSession() }
             .recoverCatching { throw AuthErrorException(it.toAuthError()) }
+        if (token != null) runCatching { client.auth.admin.signOut(token, SignOutScope.LOCAL) }
+        cleared
+    }
 
     /**
      * Run [block], and report success unless the failure is one that is safe AND useful to

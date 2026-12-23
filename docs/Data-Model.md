@@ -185,7 +185,7 @@ The final section is **Open Questions** — areas where the model is intentional
 | `auth_provider_id` | `text` | Yes | Internal | OAuth subject ID where applicable |
 | `mfa_required` | `boolean` | No | Internal | `true` for all Agent accounts. Enforced by role, not by reading this column: agent Edge Functions (`requireAgentId`) and `current_agent_id()` require an `aal2` session (Tech-Recommendations §7) |
 | `mfa_enrolled_at` | `timestamptz` | Yes | Internal | Null until MFA setup completes |
-| `locked_at` | `timestamptz` | Yes | Internal | Non-null when account is locked. Written only by the `account-admin` Edge Function (Screen 3.9.5), together with a GoTrue ban; `requireUser` refuses a locked account |
+| `locked_at` | `timestamptz` | Yes | Internal | Non-null when account is locked. Written only by the `account-admin` Edge Function (Screen 3.9.5), together with a GoTrue ban; `requireUser` refuses a locked account. Row security refuses it too: `current_platform_user()` returns nothing while this is set, so a token issued before the lock reads no client data. Only the account's own `account` and `platform_user` rows stay readable |
 | `locked_reason` | `text` | Yes | Internal | Free text from agent or system. Required on lock; never granted to the client |
 | `last_login_at` | `timestamptz` | Yes | Internal | Set by the `auth.sessions` INSERT trigger (§5.5) |
 | `created_at` | `timestamptz` | No | Public | — |
@@ -3945,6 +3945,12 @@ The Supabase CLI also generates TypeScript types from the database schema (`supa
 > Phase 6). The Go code uses hand-written structs next to each caller, with every `*_cents`
 > field an `int64`, never decoded through `any`.
 
+**New objects in `public` start closed** (since 2026-12-22). A new function, table or sequence has
+no rights for `anon` or `authenticated` until its migration grants them, and `service_role` keeps
+its access. Row security has no default: each new table still needs `ENABLE ROW LEVEL SECURITY`.
+`supabase/tests/public_schema_closed_by_default.sql` lists every function `authenticated` may run
+and fails on one that is not on the list, or on a table with row security off.
+
 ### 22.2 Phasing the Schema
 
 Phase 1 migrations create:
@@ -3970,6 +3976,32 @@ Three rules for changes once data exists:
 ### 22.4 Enum Evolution
 
 Postgres enums can be extended with `ALTER TYPE ... ADD VALUE`, but only one value at a time and it can't be done inside a transaction in older Postgres versions. For frequently-evolving lookup-style values (`document_kind`, `event_type`), the model uses CHECK-constrained text instead of true enums; for stable values (`trip_status`, `user_role`), it uses real enums.
+
+### 22.5 Foreign Key Indexes
+
+Postgres does not index a foreign key by itself. Without one, deleting or merging a parent row
+reads the whole child table. These were added on 2026-12-22, on top of each entity's **Indexes:**
+line, and are named `<table>_<column>_fk`. A nullable column is indexed only where it is not null.
+
+| Table | Columns |
+|---|---|
+| `client_note` | `client_id` |
+| `itinerary_activity` | `itinerary_day_id`, `component_id` |
+| `message` | `sender_user_id` |
+| `trip_component` | `supplier_id` |
+| `commission` | `component_id`, `import_id` |
+| `document` | `owner_user_id` |
+| `travel_document` | `companion_id`, `document_id` |
+| `testimonial` | `trip_id` |
+| `push_outbox` | `conversation_id`, `latest_message_id`, `lead_id`, `trip_id` |
+| `email_outbox` | `client_user_id`, `conversation_id`, `latest_message_id` |
+| `email_token` | `client_user_id`, `conversation_id` |
+| `agent_alert_email` | `conversation_id`, `lead_id`, `trip_id` |
+| `agent_auto_reply` | `conversation_id`, `message_id` |
+| `inbound_email` | `message_id` |
+
+Keys left without an index, and why, are listed in migration `20261222175240`. Index a new foreign
+key on any table that grows; `supabase/tests/foreign_key_indexes.sql` holds the list above.
 
 ---
 
@@ -4448,7 +4480,8 @@ half of why a 401 went unnoticed for weeks.
 
 **Deliberately not a verdict log.** A raise rolls its own transaction back, so anything
 `cruise_sync_watchdog()` wrote about a FAILURE would vanish — the one case worth recording.
-The cron log is the record; this table only makes the reply findable. Rows older than 90
+The cron log is the record, and it is kept for 14 days (`cron_run_log_purge()`, daily); this
+table only makes the reply findable. Rows older than 90
 days are pruned on the watchdog's healthy path.
 
 **Absence is the signal.** A tick that raised on a malformed secret, or no-opped because the

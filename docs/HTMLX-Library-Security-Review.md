@@ -79,8 +79,11 @@ Optional, and Gyasi's call because it is public: report findings 1 to 3 upstream
 ## 6. How it must be used (the build follows these)
 
 - **Pin by commit:** `github.com/mdigger/htmlx v1.0.2-0.20250724121124-64ce5b80543b`, with
-  `golang.org/x/net v0.62.0` or newer required directly in `web/go.mod`. `go.sum` records the
-  hashes, and the Go checksum database vouches for them.
+  `golang.org/x/net v0.62.0` or newer required directly in `web/go.mod`. `go.sum` records
+  `h1:59S8GnI5N/wZycr27ywLgZLLZIa6zYceJJPDDLKRq+4=` for htmlx and
+  `h1:kTJGKHjWGS8Xvma7szNrS+s49IAcoAC2ofFhAMWzRFY=` for its `go.mod`, and the Go checksum
+  database vouches for them. `.github/scripts/check_pins.py` fails CI if either one changes here
+  or in `go.sum` without the other.
 - **Only `internal/page` imports htmlx**, and a test fails the build if any other package does.
 - **Allowed htmlx calls:** the find helpers and matchers (`Find`, `FindAll`, `FindNext`,
   `FindPrev`, `Tag`, `TagName`, `HasAttrVal`, `ID`, `Class`, `AttrVal`), plus `Remove` and

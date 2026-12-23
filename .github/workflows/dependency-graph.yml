@@ -54,13 +54,13 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         # Nothing here needs authenticated git, and the next step runs the project's own
         # Gradle build — third-party code. Same reasoning as deploy.yml's checkout.
         with:
           persist-credentials: false
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           # 21, matching mobile/gradle/gradle-daemon-jvm.properties and ci.yml.
@@ -71,6 +71,6 @@ jobs:
       # configuration, which is what a complete graph needs, and a narrower task would
       # quietly under-report. Resolution downloads metadata; it does not link, so the iOS
       # targets do not drag in Xcode the way :shared:build would.
-      - uses: gradle/actions/dependency-submission@v6
+      - uses: gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           build-root-directory: mobile

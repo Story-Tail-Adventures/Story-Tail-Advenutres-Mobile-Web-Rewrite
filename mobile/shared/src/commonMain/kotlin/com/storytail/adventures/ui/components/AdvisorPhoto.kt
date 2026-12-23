@@ -25,9 +25,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
-import io.ktor.client.statement.readRawBytes
+import io.ktor.client.HttpClientConfig
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -37,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.io.readByteArray
 import org.jetbrains.compose.resources.decodeToImageBitmap
 
 /**
@@ -94,7 +100,7 @@ fun AdvisorPhoto(
  * every bubble that scrolls in. Decoding runs off the main thread.
  */
 private object PhotoCache {
-    private val client by lazy { HttpClient() }
+    private val client by lazy { HttpClient { photoTimeout() } }
     private val lock = Mutex()
     private val loads = mutableMapOf<String, Deferred<ImageBitmap?>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -109,14 +115,8 @@ private object PhotoCache {
     }
 
     private suspend fun fetch(url: String): ImageBitmap? = try {
-        val response = client.get(url)
-        if (!response.status.isSuccess()) {
-            null
-        } else {
-            val bytes = response.readRawBytes()
-            // A photo is 400×400 and well under 1 MB; anything far larger is not ours.
-            if (bytes.size > MAX_BYTES) null else bytes.decodeToImageBitmap()
-        }
+        // A photo is 400×400 and well under 1 MB; anything far larger is not ours.
+        fetchPhotoBytes(client, url, MAX_BYTES)?.decodeToImageBitmap()
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (_: Throwable) {
@@ -125,6 +125,30 @@ private object PhotoCache {
 
     private const val MAX_BYTES = 2 * 1024 * 1024
 }
+
+/** The whole download, body included. Long enough for a slow phone network: a failure is remembered. */
+internal fun HttpClientConfig<*>.photoTimeout(millis: Long = 30_000) {
+    install(HttpTimeout) { requestTimeoutMillis = millis }
+}
+
+/**
+ * The bytes at [url], or null for a failed answer or one over [maxBytes]. The size is checked
+ * from Content-Length before reading, and the read itself stops one byte past the limit, so an
+ * answer that does not declare its size is never held in memory whole either.
+ */
+internal suspend fun fetchPhotoBytes(client: HttpClient, url: String, maxBytes: Int): ByteArray? =
+    client.prepareGet(url).execute { response ->
+        val declared = response.contentLength()
+        if (!response.status.isSuccess() || (declared != null && declared > maxBytes)) {
+            null
+        } else {
+            response.bodyAsChannel().readAtMost(maxBytes)
+        }
+    }
+
+/** Everything in the channel, or null as soon as one byte more than [maxBytes] has been read. */
+internal suspend fun ByteReadChannel.readAtMost(maxBytes: Int): ByteArray? =
+    readBuffer(maxBytes + 1L).readByteArray().takeIf { it.size <= maxBytes }
 
 /**
  * Choosing a profile photo (§3.12.1). Common code cannot reach the platform's photo picker, so

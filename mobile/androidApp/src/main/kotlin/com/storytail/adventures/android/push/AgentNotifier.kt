@@ -303,6 +303,8 @@ class AgentNotifier(private val context: Context) {
         return NotificationCompat.Action.Builder(0, AgentMessagesCopy.NOTIFY_ACTION_REPLY, pending)
             .addRemoteInput(input)
             .setAllowGeneratedReplies(false)
+            // Android 12+ asks for the unlock first; NotificationActionReceiver covers older ones.
+            .setAuthenticationRequired(true)
             .build()
     }
 
@@ -313,7 +315,9 @@ class AgentNotifier(private val context: Context) {
             actionIntent(ACTION_MARK_READ, conversationId, seenUpTo),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Action.Builder(0, AgentMessagesCopy.NOTIFY_ACTION_MARK_READ, pending).build()
+        return NotificationCompat.Action.Builder(0, AgentMessagesCopy.NOTIFY_ACTION_MARK_READ, pending)
+            .setAuthenticationRequired(true)
+            .build()
     }
 
     private fun actionIntent(action: String, conversationId: String, seenUpTo: String) =

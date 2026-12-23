@@ -1,8 +1,10 @@
 package com.storytail.adventures.android.push
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.app.RemoteInput
 import com.storytail.adventures.api.AgentSendOutcome
 import com.storytail.adventures.api.AgentSendRequest
@@ -24,6 +26,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * message the notification showed, so a newer client message stays unread. If it fails, the words
  * wait as that thread's draft and the notification says "Didn't send. Tap to try again" (ruling
  * 4); tapping opens the thread with them in the box.
+ *
+ * Neither button acts for a locked phone. Android 12+ asks for the unlock itself
+ * (`setAuthenticationRequired` in AgentNotifier). Older versions cannot, so there Mark read does
+ * nothing and the notification stays, and a reply waits as the thread's draft.
  */
 class NotificationActionReceiver : BroadcastReceiver() {
 
@@ -38,12 +44,19 @@ class NotificationActionReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 withTimeoutOrNull(TIMEOUT_MS) {
+                    val locked = lockedWithoutAPrompt(app)
                     when (intent.action) {
-                        AgentNotifier.ACTION_MARK_READ -> markRead(app, conversationId, seenUpTo)
+                        AgentNotifier.ACTION_MARK_READ -> if (!locked) markRead(app, conversationId, seenUpTo)
                         AgentNotifier.ACTION_REPLY -> {
                             val text = RemoteInput.getResultsFromIntent(intent)
                                 ?.getCharSequence(AgentNotifier.KEY_REPLY)?.toString()?.trim()
-                            if (!text.isNullOrEmpty()) reply(app, conversationId, seenUpTo, text, messageId)
+                            if (!text.isNullOrEmpty()) {
+                                if (locked) {
+                                    failed(app, conversationId, text, messageId, null)
+                                } else {
+                                    reply(app, conversationId, seenUpTo, text, messageId)
+                                }
+                            }
                         }
                     }
                 } ?: run {
@@ -60,6 +73,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
         }
     }
+
+    /** Locked, on an Android too old to have asked for the unlock before sending the action here. */
+    private fun lockedWithoutAPrompt(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
 
     // Cleared after the call, not before: tapped and gone should mean read.
     private suspend fun markRead(context: Context, conversationId: String, seenUpTo: String) {
