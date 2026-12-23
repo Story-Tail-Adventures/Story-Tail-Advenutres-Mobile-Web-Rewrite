@@ -53,7 +53,7 @@ private object VerifyEmailCopy {
     // Only here: the link in the mail opens the website, never this app, and from there the
     // way to a password is the website's own reset.
     const val CHOOSE_WHERE =
-        "The link opens our website. Tap Sign in there, then Forgot, and we'll email you a " +
+        "The link opens our website. Tap Sign in there, then “Forgot?”, and we'll email you a " +
             "link to choose it. Then come back here and sign in."
     const val RESEND = "Resend verification email"
     const val RESENDING = "Sending it again…"
