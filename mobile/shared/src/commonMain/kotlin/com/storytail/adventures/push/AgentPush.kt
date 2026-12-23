@@ -1,6 +1,7 @@
 package com.storytail.adventures.push
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.storytail.adventures.domain.agent.isPushId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -48,6 +49,16 @@ interface AgentPush {
 sealed interface AgentPushTarget {
     data class Thread(val conversationId: String) : AgentPushTarget
     data class Trip(val tripId: String) : AgentPushTarget
+
+    companion object {
+        /**
+         * What an intent's two extras ask for, or null. Any app can start a launcher activity
+         * with extras of its own, so each must be shaped like one of our ids, as the push
+         * payload's already must (AgentPushData.parse).
+         */
+        fun from(conversationId: String?, tripId: String?): AgentPushTarget? =
+            conversationId?.takeIf(::isPushId)?.let(::Thread) ?: tripId?.takeIf(::isPushId)?.let(::Trip)
+    }
 }
 
 data class PendingReply(val text: String, val messageId: String)
