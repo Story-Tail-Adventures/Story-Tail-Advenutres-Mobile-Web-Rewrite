@@ -78,7 +78,7 @@ visitor is kept for another.
 
 ## Database
 
-All 51 SQL test suites passed with these changes in.
+All 50 SQL test suites passed with these changes in.
 
 | ID | What the database does now | How it was shown |
 |---|---|---|
