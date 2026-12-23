@@ -77,13 +77,14 @@ func (a *area) mountCallback(rt *gate.Router) error {
 			return
 		}
 
-		exchanged := false
+		exchanged, otherBrowser := false, false
 		if code := q.Get("code"); code != "" && !a.off {
 			verifier := a.Sessions.Verifier(w, r)
 			if verifier == "" {
 				// Another browser, or the cookie ran out: the link can only be finished where
 				// it was asked for ("only in the browser you opened them in").
 				a.Log.Warn("auth callback without a verifier")
+				otherBrowser = true
 			} else {
 				tok, err := a.Supa.ExchangeCode(r.Context(), code, verifier, session.Who(r))
 				if err != nil {
@@ -96,12 +97,18 @@ func (a *area) mountCallback(rt *gate.Router) error {
 					a.Sessions.ClearVerifier(w) // spent
 					a.Sessions.Start(w, tok)
 					exchanged = true
+					next = a.afterLink(r, tok, next)
 				}
 			}
 		}
 		if exchanged {
 			web.SeeOther(w, r, next)
 			return
+		}
+		if otherBrowser {
+			// The email may just have been confirmed all the same: GoTrue does that before it
+			// sends the browser here. Say how to carry on.
+			web.SetFlash(w, flashOtherBrowser, a.SecureCookies)
 		}
 		web.SeeOther(w, r, "/login")
 	}))

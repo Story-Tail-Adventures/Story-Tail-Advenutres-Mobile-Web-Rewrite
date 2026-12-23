@@ -24,7 +24,8 @@ sealed interface AuthError {
     data class Action(val label: String, val route: String)
 
     data object InvalidCredentials : AuthError {
-        override val message = "That email and password don't match."
+        override val message =
+            "That email and password don't match. If yours has stopped working, you can choose a new one."
         override val action = Action("Reset your password", "/forgot-password")
     }
 

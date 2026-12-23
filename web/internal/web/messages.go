@@ -52,7 +52,7 @@ type AuthMessage struct {
 var authMessages = map[AuthErrorKind]AuthMessage{
 	InvalidCredentials: {
 		Kind:    InvalidCredentials,
-		Message: "That email and password don't match.",
+		Message: "That email and password don't match. If yours has stopped working, you can choose a new one.",
 		Action:  &Action{Label: "Reset your password", Href: "/forgot-password"},
 	},
 	EmailNotConfirmed: {

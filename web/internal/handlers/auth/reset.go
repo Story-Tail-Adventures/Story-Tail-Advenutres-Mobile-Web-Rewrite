@@ -26,8 +26,12 @@ import (
 // Being signed in is not enough to change the password (owner ruling 2026-12-22, Screen
 // Inventory §2.1.5). For a session a reset link opened, the form works as it always has, for ten
 // minutes and one change (recovery.go). Any other session sees one more field, "Current
-// password", and nothing changes until that password is right. Somebody who has no password yet
-// (Google, an invite), or has forgotten it, has a reset link mailed from the same page.
+// password", and nothing changes until that password is right. Somebody who has forgotten it, or
+// who only signs in with Google, has a reset link mailed from the same page.
+//
+// A login that signs in by email and has no password yet has nothing to be asked for: the page
+// is then "Choose your password" (first_password.go), where the link that proved the mailbox
+// sends them.
 //
 // A DELIBERATE DEPARTURE FROM NEXT, because it was a lockout: with a verified factor on the
 // account, the recovery session is only aal1, and GoTrue refuses the password change with
@@ -41,7 +45,7 @@ var resetSpec = page.Spec{
 	File:   "auth/reset-password.html",
 	Layout: shell.Auth,
 	Slots: slots(
-		[]string{"title", "sub", "expired", "form", "link"},
+		[]string{"overline", "title", "sub", "expired", "form", "next", "submit", "link"},
 		formSlots("form"), []string{"current"}, fieldSlots("current-password", false),
 		fieldSlots("password", true), fieldSlots("confirm-password", false),
 	),
@@ -62,7 +66,7 @@ var resetTooManyWrong = web.AuthMessage{
 var flashResetLinkSent = web.NewFlash("auth.reset.link-sent", "Your link is on its way. Open it in this browser and you can set your new password.")
 
 // resetViaChallenge is where a half-assured recovery session goes first.
-var resetViaChallenge = shell.MFAChallengePath + "?next=" + url.QueryEscape("/reset-password")
+var resetViaChallenge = shell.MFAChallengePath + "?next=" + url.QueryEscape(resetPath)
 
 // halfAssured: signed in, a verified factor on the account, not answered on this session.
 func halfAssured(st session.State) bool { return gate.AssuranceOf(st) == gate.Required }
@@ -72,11 +76,12 @@ func (a *area) mountReset(rt *gate.Router) error {
 	if err != nil {
 		return err
 	}
-	show := func(w http.ResponseWriter, r *http.Request, status int, signedIn, askCurrent bool, errs validate.Errors, formError *web.AuthMessage) {
+	show := func(w http.ResponseWriter, r *http.Request, status int, signedIn bool, proof passwordProof, errs validate.Errors, formError *web.AuthMessage) {
 		d := tmpl.New()
 		if !signedIn {
 			// Opened without a recovery session: an expired link, a link opened in another
 			// browser, or someone who came here directly.
+			d.Keep("overline")
 			d.Text("title", resetExpiredTitle)
 			d.Remove("sub")
 			d.Keep("expired")
@@ -85,12 +90,23 @@ func (a *area) mountReset(rt *gate.Router) error {
 			a.render(w, r, d, status, noIndex)
 			return
 		}
-		d.Keep("title")
-		d.Keep("sub")
+		if proof == proofNone && !a.off {
+			d.Text("overline", firstPasswordOverline)
+			d.Text("title", firstPasswordTitle)
+			d.Text("sub", firstPasswordSub)
+			d.Text("submit", firstPasswordButton)
+			d.Attr("submit", "data-pending-label", firstPasswordPending)
+		} else {
+			d.Keep("overline")
+			d.Keep("title")
+			d.Keep("sub")
+			d.Keep("submit")
+		}
 		d.Remove("expired")
 		d.Keep("form")
+		d.Attr("next", "value", resetNext(r))
 		fillFormError(d, "form", formError)
-		if askCurrent {
+		if proof == proofCurrent {
 			d.Keep("current")
 			d.Keep("link")
 			fillFields(d, errs, field{slot: "current-password", id: "currentPassword", key: "currentPassword"})
@@ -109,7 +125,7 @@ func (a *area) mountReset(rt *gate.Router) error {
 			web.SeeOther(w, r, resetViaChallenge)
 			return
 		}
-		show(w, r, http.StatusOK, a.off || st.SignedIn || st.Unavailable, a.needsCurrent(st), nil, nil)
+		show(w, r, http.StatusOK, a.off || st.SignedIn || st.Unavailable, a.shownProof(r, st), nil, nil)
 	}))
 
 	rt.Public("POST /reset-password", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -120,10 +136,10 @@ func (a *area) mountReset(rt *gate.Router) error {
 		password, errs := validate.PasswordPair(form.Get("password"), form.Get("confirmPassword"))
 		if a.off {
 			if !errs.Empty() {
-				show(w, r, http.StatusUnprocessableEntity, true, false, errs, nil)
+				show(w, r, http.StatusUnprocessableEntity, true, proofLink, errs, nil)
 				return
 			}
-			show(w, r, http.StatusServiceUnavailable, true, false, nil, notConfigured())
+			show(w, r, http.StatusServiceUnavailable, true, proofLink, nil, notConfigured())
 			return
 		}
 
@@ -133,17 +149,18 @@ func (a *area) mountReset(rt *gate.Router) error {
 		st := a.loadSession(w, r)
 		switch {
 		case st.Unavailable:
-			show(w, r, http.StatusServiceUnavailable, true, false, nil, msg(web.AuthError(web.Unknown)))
+			show(w, r, http.StatusServiceUnavailable, true, proofLink, nil, msg(web.AuthError(web.Unknown)))
 			return
 		case !st.SignedIn:
-			show(w, r, http.StatusUnprocessableEntity, true, false, nil, msg(web.AuthError(web.SessionExpired)))
+			show(w, r, http.StatusUnprocessableEntity, true, proofLink, nil, msg(web.AuthError(web.SessionExpired)))
 			return
 		case halfAssured(st):
 			web.SeeOther(w, r, resetViaChallenge)
 			return
 		}
 
-		ask := a.needsCurrent(st)
+		proof := a.proofFor(r, st)
+		ask := proof == proofCurrent
 		current := form.Get("currentPassword")
 		if ask && current == "" {
 			if errs == nil {
@@ -152,17 +169,17 @@ func (a *area) mountReset(rt *gate.Router) error {
 			errs["currentPassword"] = []string{resetCurrentMissing}
 		}
 		if !errs.Empty() {
-			show(w, r, http.StatusUnprocessableEntity, true, ask, errs, nil)
+			show(w, r, http.StatusUnprocessableEntity, true, proof, errs, nil)
 			return
 		}
-		if !ask && !a.recovery.claim(st) {
+		if proof == proofLink && !a.recovery.claim(st) {
 			// Another post used the link's one change a moment ago.
-			show(w, r, http.StatusUnprocessableEntity, true, true, validate.Errors{"currentPassword": {resetCurrentMissing}}, nil)
+			show(w, r, http.StatusUnprocessableEntity, true, proofCurrent, validate.Errors{"currentPassword": {resetCurrentMissing}}, nil)
 			return
 		}
 		if ask {
 			if !a.wrong.try(st.User.ID) {
-				show(w, r, http.StatusUnprocessableEntity, true, true, nil, &resetTooManyWrong)
+				show(w, r, http.StatusUnprocessableEntity, true, proofCurrent, nil, &resetTooManyWrong)
 				return
 			}
 			err := a.checkCurrent(r, st, current)
@@ -173,17 +190,17 @@ func (a *area) mountReset(rt *gate.Router) error {
 				a.logErr("auth current password check failed", err)
 				m := mapErr(err)
 				if m.Kind == web.InvalidCredentials {
-					show(w, r, http.StatusUnprocessableEntity, true, true, validate.Errors{"currentPassword": {resetCurrentWrong}}, nil)
+					show(w, r, http.StatusUnprocessableEntity, true, proofCurrent, validate.Errors{"currentPassword": {resetCurrentWrong}}, nil)
 					return
 				}
-				show(w, r, statusFor(m), true, true, nil, &m)
+				show(w, r, statusFor(m), true, proofCurrent, nil, &m)
 				return
 			}
 		}
 
 		if err := a.Supa.UpdatePassword(r.Context(), st.AccessToken, password, session.Who(r)); err != nil {
 			a.logErr("auth password update failed", err)
-			if s := supa.AsAuthError(err).Status; !ask && s >= 400 && s < 500 {
+			if s := supa.AsAuthError(err).Status; proof == proofLink && s >= 400 && s < 500 {
 				// Refused, so nothing changed and the link still has its one change. After
 				// anything else (no answer, a 5xx) it may have gone through: spent.
 				a.recovery.release(st)
@@ -194,14 +211,14 @@ func (a *area) mountReset(rt *gate.Router) error {
 			}
 			m := mapErr(err)
 			if m.Kind == web.WeakPassword {
-				show(w, r, http.StatusUnprocessableEntity, true, ask, validate.Errors{"password": {m.Message}}, nil)
+				show(w, r, http.StatusUnprocessableEntity, true, proof, validate.Errors{"password": {m.Message}}, nil)
 				return
 			}
-			show(w, r, statusFor(m), true, a.needsCurrent(st), nil, &m)
+			show(w, r, statusFor(m), true, a.shownProof(r, st), nil, &m)
 			return
 		}
 		// They are signed in already, so there is nothing to sign in to.
-		web.SeeOther(w, r, "/dashboard")
+		web.SeeOther(w, r, resetNext(r))
 	}))
 
 	// "Email me a reset link", from the form that asked for a current password. It goes to the
@@ -213,10 +230,10 @@ func (a *area) mountReset(rt *gate.Router) error {
 		st := a.loadSession(w, r)
 		switch {
 		case a.off:
-			show(w, r, http.StatusServiceUnavailable, true, false, nil, notConfigured())
+			show(w, r, http.StatusServiceUnavailable, true, proofLink, nil, notConfigured())
 			return
 		case st.Unavailable:
-			show(w, r, http.StatusServiceUnavailable, true, false, nil, msg(web.AuthError(web.Unknown)))
+			show(w, r, http.StatusServiceUnavailable, true, proofLink, nil, msg(web.AuthError(web.Unknown)))
 			return
 		case !st.SignedIn:
 			web.SeeOther(w, r, "/forgot-password")
@@ -232,7 +249,7 @@ func (a *area) mountReset(rt *gate.Router) error {
 			if m.Kind == web.InvalidCredentials {
 				m = web.AuthError(web.Unknown) // a refusal of the request, not of a password
 			}
-			show(w, r, statusFor(m), true, a.needsCurrent(st), nil, &m)
+			show(w, r, statusFor(m), true, a.shownProof(r, st), nil, &m)
 			return
 		}
 		a.Sessions.KeepVerifier(w, p)
@@ -245,9 +262,23 @@ func (a *area) mountReset(rt *gate.Router) error {
 // endCheckWithin bounds the sign-out that follows a password check.
 const endCheckWithin = 5 * time.Second
 
-// needsCurrent: signed in, but not by a reset link that still counts.
-func (a *area) needsCurrent(st session.State) bool {
-	return st.SignedIn && !a.recovery.holds(st)
+// shownProof is proofFor for drawing the page. A session nobody could read (Supabase is down)
+// draws the plain form.
+func (a *area) shownProof(r *http.Request, st session.State) passwordProof {
+	if !st.SignedIn {
+		return proofLink
+	}
+	return a.proofFor(r, st)
+}
+
+// resetNext is where the person goes once the password is saved: the form's own next, or the
+// address's when the page is first drawn.
+func resetNext(r *http.Request) string {
+	raw := r.URL.Query().Get("next")
+	if r.Method == http.MethodPost {
+		raw = r.PostForm.Get("next")
+	}
+	return gate.SafeNext(raw, "/dashboard")
 }
 
 // checkCurrent asks GoTrue whether password is the signed-in account's own, by signing in with
