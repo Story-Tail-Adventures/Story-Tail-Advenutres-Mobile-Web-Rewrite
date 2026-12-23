@@ -18,8 +18,9 @@ The work had three steps:
 Each fix ships in its own area's pull request. It is live only after that pull request is merged
 and deployed. Items that are still open are tracked privately until their fixes are public.
 
-With all the fix branches merged together in a trial copy, the Go tests passed in all 87 packages
-with the race detector on, and `govulncheck` found no known vulnerabilities.
+With all the fix branches merged together in a trial copy, the Go tests passed in all 88 packages
+with the race detector on, and `govulncheck` found no known vulnerabilities. One timing test that
+is older than this audit can fail when the machine is busy. It passed 3 times out of 3 on its own.
 
 ## API
 
@@ -47,6 +48,33 @@ with the race detector on, and `govulncheck` found no known vulnerabilities.
 
 For the first round of page fixes, the checker undid 26 single lines, one at a time. A test failed
 for 25 of them.
+
+## Web speed
+
+Seven speed fixes sit on their own branch, on top of the API and page fixes. The counts come from
+the project's test harness, which counts every call a page makes. A "wait" is a point where the
+page stops until a call comes back.
+
+| ID | What changed | Before | After |
+|---|---|---|---|
+| F-01 | The client dashboard, trip, itinerary and message pages make their reads side by side where the order does not matter. | 9 to 10 waits a page | 4 waits |
+| F-02 | The advisor trip page reads the advisor's own row once. | 6 calls, 4 waits | 5 calls, 3 waits |
+| F-03 | Posting a message asks who the visitor is once. | 10 calls, 209 ms | 7 calls, 146 ms |
+| F-04 | An advisor's API call reads their status along with their row. | 5 calls | 4 calls |
+| F-06 | Three public pages that are the same for every visitor are drawn once and kept. | 1.07 to 1.44 MB of memory a view | 81 to 114 KB |
+| F-08 | The server reuses its connections to the database service. | 200 new connections per 100 page views | 0 |
+| F-11 | The check on where a sign-in link may return to builds its helper once. | 1,151 ns a call | 359 ns |
+
+The F-03 times are with each call set to take 20 ms. Real times depend on the network.
+
+The separate check ran the old and the new server side by side on a local database. Of 59 pages,
+58 came out the same. One had lost a row, which was put back and now has a test. The check also
+found that a new shortcut reused an answer about the sender for too long. That time was cut to a
+quarter of a second, and a test fails if it is made long again. The F-03 times were measured
+before that last change and not again after it.
+
+The checker undid 17 single lines, one at a time. A test failed for all 17. Nothing about one
+visitor is kept for another.
 
 ## Database
 
