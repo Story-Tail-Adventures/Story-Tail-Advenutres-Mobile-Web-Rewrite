@@ -66,6 +66,8 @@ type fake struct {
 	// base is the fake's own URL, which is also the Supabase URL the server is configured
 	// with — so a storage redirect can be checked against it.
 	base string
+	// signedOut makes GoTrue refuse every token, as it does once a session has been ended.
+	signedOut bool
 	// lockedAt is when an advisor put the account on hold, or nil.
 	lockedAt any
 	// service is what the service-role key is answered, by "METHOD /path". Used only by a
@@ -143,7 +145,7 @@ func (f *fake) answer(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case r.URL.Path == "/auth/v1/user":
-		if !strings.HasPrefix(bearer, "h.") {
+		if f.signedOut || !strings.HasPrefix(bearer, "h.") {
 			send(401, map[string]any{"code": "bad_jwt"})
 			return
 		}
@@ -291,19 +293,41 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	return newHarnessWithKey(t, "")
-}
-
-// newHarnessWithKey is newHarness with a service-role key, so functions run in Go.
-func newHarnessWithKey(t *testing.T, key string) *harness {
-	t.Helper()
 	f := newFake()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	f.base = srv.URL
+	return newHarnessAt(t, f, srv.URL, "")
+}
+
+// inMemory answers the server's calls to Supabase from the fake, with no network between.
+type inMemory struct{ f *fake }
+
+func (m inMemory) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body == nil {
+		r.Body = http.NoBody
+	}
+	rec := httptest.NewRecorder()
+	m.f.ServeHTTP(rec, r)
+	return rec.Result(), nil
+}
+
+// newHarnessInMemory is newHarness for a test on synctest's clock, which stands still while
+// anything waits on a real connection. With a service-role key, functions run in Go.
+func newHarnessInMemory(t *testing.T, key string) *harness {
+	t.Helper()
+	f := newFake()
+	old := http.DefaultTransport
+	http.DefaultTransport = inMemory{f}
+	t.Cleanup(func() { http.DefaultTransport = old })
+	return newHarnessAt(t, f, "http://supabase.test", key)
+}
+
+func newHarnessAt(t *testing.T, f *fake, supabaseURL, key string) *harness {
+	t.Helper()
+	f.base = supabaseURL
 	cfg := config.Config{
 		Env: config.Development, Port: "8080", SiteURL: "http://localhost:8080",
-		SupabaseURL: srv.URL, SupabaseAnonKey: "anon", SupabaseServiceRoleKey: key, InquiryEmail: "gyasi@example.com",
+		SupabaseURL: supabaseURL, SupabaseAnonKey: "anon", SupabaseServiceRoleKey: key, InquiryEmail: "gyasi@example.com",
 	}
 	logs := &bytes.Buffer{}
 	h, err := server.New(cfg, pages.FS, assets.FS, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -336,11 +360,15 @@ func (hn *harness) signedIn() *client {
 }
 
 func (c *client) do(method, target string, form url.Values) *httptest.ResponseRecorder {
-	var body io.Reader
-	if form != nil {
-		body = strings.NewReader(form.Encode())
+	if form == nil {
+		return c.send(method, target, nil)
 	}
-	req := httptest.NewRequest(method, target, body)
+	return c.send(method, target, strings.NewReader(form.Encode()))
+}
+
+// send is do for a test that has its own way of sending the form.
+func (c *client) send(method, target string, form io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, form)
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")

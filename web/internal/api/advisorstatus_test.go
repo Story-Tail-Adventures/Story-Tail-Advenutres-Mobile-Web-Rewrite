@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 )
 
 // An advisor function asks two things before its own work: whose token this is, then who they
@@ -86,5 +88,65 @@ func TestTheAdvisorsStatusComesWithTheirRow(t *testing.T) {
 				t.Errorf("reply %s, want %q in it", rec.Body, c.detail)
 			}
 		})
+	}
+}
+
+// changingBody is a request body during which something else happens.
+type changingBody struct {
+	meanwhile func()
+	body      *strings.Reader
+	begun     bool
+}
+
+func (b *changingBody) Read(p []byte) (int, error) {
+	if !b.begun {
+		b.begun = true
+		b.meanwhile()
+	}
+	return b.body.Read(p)
+}
+
+// push-device is the one function that reads its body between learning who the caller is and
+// asking whether they are still with the agency. An advisor who leaves in that time is refused.
+func TestAnAdvisorWhoLeavesDuringTheBodyRegistersNoDevice(t *testing.T) {
+	var mu sync.Mutex
+	status, registered := "active", 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/auth/v1/user":
+			_, _ = io.WriteString(w, `{"id":"u-agent"}`)
+		case "/rest/v1/platform_user":
+			_, _ = io.WriteString(w, `[{"id":"pu-a","role":"agent","agent_id":"a-1","client_id":null,"account":{"locked_at":null},"agent":{"status":"`+status+`"}}]`)
+		case "/rest/v1/agent":
+			_, _ = io.WriteString(w, `[{"status":"`+status+`"}]`)
+		default:
+			registered++
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	g := New(Config{SupabaseURL: srv.URL, AnonKey: "anon", ServiceRoleKey: "service-key",
+		Getenv: func(string) string { return "" }}, nil, slog.New(slog.DiscardHandler))
+	body := `{"op":"register","deviceId":"` + uuid.New() + `","platform":"android","fcmToken":"` + strings.Repeat("a", 40) + `"}`
+	send := func(meanwhile func()) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/functions/v1/push-device",
+			&changingBody{meanwhile: meanwhile, body: strings.NewReader(body)})
+		req.Header.Set("Authorization", "Bearer "+agentToken)
+		return serve(g, req)
+	}
+
+	send(func() {})
+	if registered != 1 {
+		t.Fatalf("an advisor who stayed registered %d devices, want 1", registered)
+	}
+	rec := send(func() { mu.Lock(); status = "archived"; mu.Unlock() })
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "This advisor account is closed.") {
+		t.Errorf("= %d %s", rec.Code, rec.Body)
+	}
+	if registered != 1 {
+		t.Error("the device was registered")
 	}
 }

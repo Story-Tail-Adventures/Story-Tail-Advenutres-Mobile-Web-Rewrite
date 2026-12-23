@@ -14,8 +14,10 @@ import (
 // lock is ever kept from one request to the next.
 
 // answersGoodFor bounds how old an answer may be when it is used again. The page asks before
-// it reads the form, and a slow upload can sit between the two; past this, ask again.
-const answersGoodFor = 5 * time.Second
+// it reads the form, and how long the form takes is up to whoever sends it. An account can be
+// put on hold, or signed out, in that time. So this is about what one page's own reads take
+// and no more; past it, ask again. Asking again costs two reads, so never raise it for speed.
+const answersGoodFor = 250 * time.Millisecond
 
 // Own is the visitor's own platform_user row, read in this request, for an account that is
 // not on hold. There is no field for a lock: a row that says anything else is never kept.

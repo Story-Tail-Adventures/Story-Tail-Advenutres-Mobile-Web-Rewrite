@@ -282,27 +282,27 @@ func TestOnlyACheckedPagesOwnTokenSkipsGoTrue(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name         string
-		ctx          context.Context
+		ctx          func() context.Context // made when it is used, since it goes stale
 		door         bool
 		token        string
 		gotrue, rows int
 		pu           string
 	}{
-		{"a page, with the row it read", page(agentToken, true), false, agentToken, 0, 0, "pu-page"},
-		{"a page, with no row", page(agentToken, false), false, agentToken, 0, 1, "pu-a"},
-		{"no gate", context.Background(), false, agentToken, 1, 1, "pu-a"},
-		{"another token than the page's", page(agentToken, true), false, travelerToken, 1, 1, "pu-t"},
-		{"the HTTP door", page(agentToken, true), true, agentToken, 1, 1, "pu-a"},
+		{"a page, with the row it read", func() context.Context { return page(agentToken, true) }, false, agentToken, 0, 0, "pu-page"},
+		{"a page, with no row", func() context.Context { return page(agentToken, false) }, false, agentToken, 0, 1, "pu-a"},
+		{"no gate", func() context.Context { return context.Background() }, false, agentToken, 1, 1, "pu-a"},
+		{"another token than the page's", func() context.Context { return page(agentToken, true) }, false, travelerToken, 1, 1, "pu-t"},
+		{"the HTTP door", func() context.Context { return page(agentToken, true) }, true, agentToken, 1, 1, "pu-a"},
 	} {
 		fake := newFake()
 		g := portedRegistry(t, fake, &bytes.Buffer{})
 		var got string
 		if c.door {
-			req := httptest.NewRequest("POST", "/functions/v1/agent-trip-notes", strings.NewReader(`{}`)).WithContext(c.ctx)
+			req := httptest.NewRequest("POST", "/functions/v1/agent-trip-notes", strings.NewReader(`{}`)).WithContext(c.ctx())
 			req.Header.Set("Authorization", "Bearer "+c.token)
 			got = serve(g, req).Body.String()
 		} else {
-			got = string(g.Call(c.ctx, "agent-trip-notes", c.token, Input{Method: "POST", Body: map[string]any{}}).Data)
+			got = string(g.Call(c.ctx(), "agent-trip-notes", c.token, Input{Method: "POST", Body: map[string]any{}}).Data)
 		}
 		if !strings.Contains(got, `"pu":"`+c.pu+`"`) {
 			t.Errorf("%s: %s, want %s", c.name, got, c.pu)
