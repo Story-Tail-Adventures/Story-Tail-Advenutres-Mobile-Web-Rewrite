@@ -13,8 +13,9 @@ mechanical block rather than a review catch. Three checks:
 
 An Edit is checked as the lines it changes will read afterwards, not only as the new fragment.
 
-What this cannot catch is listed in .claude/README.md. The CI scans in .github/scripts are the
-real gate.
+This hook is a helper that catches mistakes early. It is not a gate. The PCI guard job in CI is
+the gate, and only for what its scans cover. .claude/README.md lists what they cover and what
+this hook cannot catch.
 
 Keep this file working on Python 3.9: that is /usr/bin/python3 on the Mac, and a hook that
 fails to start does not block anything. Keep every check linear in the size of the input.
