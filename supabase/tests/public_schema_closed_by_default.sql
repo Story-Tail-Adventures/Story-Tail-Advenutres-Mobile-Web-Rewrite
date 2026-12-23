@@ -118,7 +118,8 @@ INSERT INTO allowed VALUES
     ('commission_ref_key(text)'),
     ('current_agent_id()'),
     ('current_client_mailing_address_id()'),
-    ('current_platform_user()');
+    ('current_platform_user()'),
+    ('my_login_needs_password()');
 
 CREATE TEMP TABLE ours ON COMMIT DROP AS
 SELECT p.oid, p.oid::regprocedure::text AS sig
