@@ -29,7 +29,7 @@ new decision from Gyasi (BRD §10, CLAUDE.md rule 1).
 | Guard | Where it lives |
 |---|---|
 | No card tables, fields or SDKs | Data-Model (the card entities were retired 2026-10-16 and their tables dropped) |
-| CI refuses a card-shaped number anywhere in the repo | `.github/scripts/scan_pan.py` |
+| CI refuses a card-shaped number in tracked code, SQL and contract files. It skips `docs/`, `design/`, `.claude/`, `.github/`, lock files, binary files and the generated contract types. | `.github/scripts/scan_pan.py` |
 | CI refuses a card column in a migration | `.github/scripts/scan_card_columns.py` |
 | CI refuses a card-like field name in Go, Kotlin or the API contract | `.github/scripts/scan_card_fields.py`, `.github/scripts/card_names.py` |
 | Free text on a payment milestone cannot hold a card number | Luhn CHECK constraints on `payment_milestone` |
