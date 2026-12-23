@@ -77,6 +77,7 @@ type platformUserRow struct {
 	AgentID  *string         `json:"agent_id"`
 	ClientID *string         `json:"client_id"`
 	Account  json.RawMessage `json:"account"`
+	Agent    json.RawMessage `json:"agent"`
 }
 
 // RequireUser is requireUser: the verified caller resolved to their platform_user row.
@@ -108,6 +109,7 @@ func RequireUser(d *Deps, r *http.Request) (*caller.Context, error) {
 		Role:           pu.Role,
 		AgentID:        pu.AgentID,
 		ClientID:       pu.ClientID,
+		AgentStatus:    caller.AgentStatus(pu.Agent),
 		AAL:            "aal1",
 	}
 	if s, _ := claims.Get("aal").Str(); s == "aal2" {
@@ -145,7 +147,7 @@ func loadCaller(d *Deps, r *http.Request, v verified) (platformUserRow, error) {
 	}
 	var pu platformUserRow
 	found, err := d.DB.From("platform_user").
-		Select("id, role, agent_id, client_id, account:account_id(locked_at)").
+		Select("id, role, agent_id, client_id, account:account_id(locked_at), agent:agent_id(status)").
 		Eq("account_id", v.userID).
 		MaybeSingle(r.Context(), &pu)
 	if err != nil {

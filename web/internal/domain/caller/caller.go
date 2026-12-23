@@ -30,6 +30,10 @@ type Context struct {
 	Role           string
 	AgentID        *string
 	ClientID       *string
+	// AgentStatus is public.agent.status for AgentID, read with the caller's own row on the
+	// service role in this same request. Empty means nobody has read it yet, never "fine":
+	// guard.RequireAgentID then reads it.
+	AgentStatus string
 	// AAL is "aal1" (password only) or "aal2" (a second factor was verified).
 	AAL string
 	// SecondFactorAt is when a SECOND factor was last verified, from the token's amr
@@ -56,6 +60,23 @@ func Locked(raw json.RawMessage) bool {
 	}
 	v, ok := one["locked_at"]
 	return !ok || string(v) != "null"
+}
+
+// AgentStatus reads agent.status from the embedded resource (an object, or an array of one).
+// Any other shape is "", which means not known: the caller of this must read the row itself.
+func AgentStatus(raw json.RawMessage) string {
+	type row struct {
+		Status string `json:"status"`
+	}
+	var one row
+	if json.Unmarshal(raw, &one) == nil {
+		return one.Status
+	}
+	var many []row
+	if json.Unmarshal(raw, &many) == nil && len(many) == 1 {
+		return many[0].Status
+	}
+	return ""
 }
 
 // RequireRole is requireRole: 403 unless the caller holds one of the roles.
