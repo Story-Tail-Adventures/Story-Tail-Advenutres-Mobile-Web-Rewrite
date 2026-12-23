@@ -15,6 +15,8 @@ can only complain. Exit code 2 here denies the call before the file is touched.
 
 Exit codes: 0 = allow, 2 = deny (stderr is shown to Claude).
 """
+from __future__ import annotations
+
 import json
 import os
 import sys
