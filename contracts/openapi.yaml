@@ -1440,7 +1440,7 @@ paths:
 
         `reset`, `magic_link` and `invite` email the client a one-time sign-in link. The link
         and its token are NEVER in the response. At most 3 of these per client per hour,
-        together (`capped`). A reset is refused for a Google- or Apple-only sign-in; an invite
+        together (`capped`). A reset is refused for a Google-only sign-in; an invite
         is refused while the client has a sign-in that is verified or was not made by an
         invite, is archived, shares its email with another live record, or has no email.
 
