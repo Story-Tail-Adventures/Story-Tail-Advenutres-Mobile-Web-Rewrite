@@ -260,13 +260,17 @@ type emergencyContact struct {
 	Relationship *string `json:"relationship"`
 }
 
+// itineraryClientColumns are the client columns both itinerary screens need.
+const itineraryClientColumns = clientNameColumns + ",emergency_contact"
+
 // loadItinerary reads a trip's published itinerary. found is false when the trip is not
 // this traveler's, or when there is no itinerary row at all — which is the "not published
 // yet" state and not an error.
 //
-// Emergency is not filled here: it is on the traveler's own client row, which the page's gate
-// is already reading.
-func (a *area) loadItinerary(ctx context.Context, token, tripID, today string) (*Itinerary, bool, error) {
+// The emergency contact is on the traveler's own client row, which the page's gate is already
+// reading, so a page that calls this comes in through enterReading with itineraryClientColumns.
+func (a *area) loadItinerary(ctx context.Context, v visitor, tripID, today string) (*Itinerary, bool, error) {
+	token := v.AccessToken
 	trips, err := supa.Select[tripRow](ctx, a.Supa, token, "trip",
 		supa.Q().Select(tripColumns).Eq("id", tripID).Limit(1))
 	if err != nil {
@@ -370,6 +374,7 @@ func (a *area) loadItinerary(ctx context.Context, token, tripID, today string) (
 			out.InsuranceRef = text(c.Confirmation)
 		}
 	}
+	out.Emergency = a.emergency(v)
 	return out, true, nil
 }
 

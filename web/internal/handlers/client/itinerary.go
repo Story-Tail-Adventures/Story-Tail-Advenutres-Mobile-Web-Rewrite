@@ -101,14 +101,14 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 	}
 
 	rt.Protected("GET /trips/{tripId}/itinerary", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v, ok := a.enterReading(w, r, clientNameColumns+",emergency_contact")
+		v, ok := a.enterReading(w, r, itineraryClientColumns)
 		if !ok {
 			return
 		}
 		tripID := r.PathValue("tripId")
 		d := tmpl.New()
 
-		it, found, err := a.loadItinerary(r.Context(), v.AccessToken, tripID, a.today())
+		it, found, err := a.loadItinerary(r.Context(), v, tripID, a.today())
 		if err != nil {
 			a.Log.Warn("client: itinerary read failed", "err", err)
 			a.itineraryMissing(w, r, v, d, tripID, http.StatusServiceUnavailable, itinNotFoundTitle, itinNotFoundBody)
@@ -120,8 +120,6 @@ func (a *area) mountItinerary(rt *gate.Router) error {
 			a.itineraryMissing(w, r, v, d, tripID, http.StatusOK, itinNotPublishedTitle, itinNotPublishedBody)
 			return
 		}
-
-		it.Emergency = a.emergency(v)
 
 		d.Remove("not-ready")
 		d.Keep("body")
@@ -326,7 +324,7 @@ func (a *area) mountItineraryDay(rt *gate.Router) error {
 	}
 
 	rt.Protected("GET /trips/{tripId}/itinerary/{day}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		v, ok := a.enter(w, r)
+		v, ok := a.enterReading(w, r, itineraryClientColumns)
 		if !ok {
 			return
 		}
@@ -336,7 +334,7 @@ func (a *area) mountItineraryDay(rt *gate.Router) error {
 			httpRedirect(w, r, "/trips/"+tripID+"/itinerary")
 			return
 		}
-		it, found, readErr := a.loadItinerary(r.Context(), v.AccessToken, tripID, a.today())
+		it, found, readErr := a.loadItinerary(r.Context(), v, tripID, a.today())
 		if readErr != nil {
 			a.Log.Warn("client: itinerary read failed", "err", readErr)
 		}

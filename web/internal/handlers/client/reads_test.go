@@ -124,6 +124,10 @@ func TestAPageAsksForItsReadsTogether(t *testing.T) {
 			{who, []string{"trip", "client"}},
 			{"trip", []string{"itinerary", "itinerary_day", "itinerary_activity", "trip_component"}},
 		}},
+		{"/trips/t1/itinerary/1", []stage{
+			{who, []string{"trip", "client"}},
+			{"trip", []string{"itinerary", "itinerary_day", "itinerary_activity", "trip_component"}},
+		}},
 		{"/messages/cv1", []stage{
 			{who, []string{"conversation", "conversation(one)", "client"}},
 			{"conversation(one)", []string{"message", "message_attachment", "rpc/client_advisor_card"}},
@@ -231,6 +235,7 @@ func TestOneFailedReadAmongSeveral(t *testing.T) {
 		{"/trips/t1/itinerary", "itinerary_activity", 200, "Arrival"},
 		{"/trips/t1/itinerary", "trip_component", 200, "Arrival"},
 		{"/trips/t1/itinerary", "client", 200, "Arrival"},
+		{"/trips/t1/itinerary/1", "client", 200, "Arrival"},
 		{"/messages/cv1", "conversation", down, ""},
 		{"/messages/cv1", "message", down, ""},
 		{"/messages/cv1", "message_attachment", 200, "Locked."},
@@ -296,21 +301,29 @@ func TestAReadThroughAnEmbedNamesItsTripOrThread(t *testing.T) {
 	}
 }
 
-// The emergency contact is jsonb nobody checks the shape of. An odd one is left out, and the
-// name it was read with is kept.
-func TestTheEmergencyContactComesWithTheName(t *testing.T) {
-	hn := newHarness(t)
-	seedReads(hn)
-	visitor := hn.signedIn()
-	has(t, visitor.get("/trips/t1/itinerary"), "Sam Hayes", ">JH<")
+// Both itinerary screens show the emergency contact. It is jsonb nobody checks the shape of:
+// an odd one is left out, and the name it was read with is kept.
+func TestTheEmergencyContactIsOnBothItineraryScreens(t *testing.T) {
+	for _, page := range []string{"/trips/t1/itinerary", "/trips/t1/itinerary/1"} {
+		t.Run(page, func(t *testing.T) {
+			hn := newHarness(t)
+			seedReads(hn)
+			visitor := hn.signedIn()
+			has(t, visitor.get(page), "Emergency contact", "Sam Hayes · +13055550199", ">JH<")
+			// The fake answers with every column it holds, so the ones asked for are held here.
+			if asked := hn.f.one(t, "GET /rest/v1/client").Query.Get("select"); !strings.Contains(asked, "emergency_contact") {
+				t.Errorf("the contact was not asked for: %s", asked)
+			}
 
-	hn.f.rows("client", map[string]any{"first_name": "Jordan", "last_name": "Hayes", "emergency_contact": "call Sam"})
-	rec := visitor.get("/trips/t1/itinerary")
-	if rec.Code != http.StatusOK {
-		t.Errorf("status %d", rec.Code)
+			hn.f.rows("client", map[string]any{"first_name": "Jordan", "last_name": "Hayes", "emergency_contact": "call Sam"})
+			rec := visitor.get(page)
+			if rec.Code != http.StatusOK {
+				t.Errorf("status %d", rec.Code)
+			}
+			has(t, rec, ">JH<")
+			hasNot(t, rec, "call Sam", "Emergency contact")
+		})
 	}
-	has(t, rec, ">JH<")
-	hasNot(t, rec, "call Sam")
 }
 
 // A post that ends in a redirect draws no avatar, so it does not read the name.
