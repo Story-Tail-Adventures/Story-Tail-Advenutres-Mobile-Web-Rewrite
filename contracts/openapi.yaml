@@ -245,7 +245,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/SendTripMessageResponse'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: |
+            The request failed validation. A `body` that looks like it holds a payment card
+            number is refused and never stored (CLAUDE.md rule 1); `detail` is the sentence to
+            show the person. An attachment id that is not a uuid is refused too.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -540,7 +547,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentSendMessageResponse'
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400':
+          description: |
+            The request failed validation. For `send`, a `body` that looks like it holds a
+            payment card number is refused and never stored, an internal note included
+            (CLAUDE.md rule 1); `detail` is the sentence to show the advisor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -701,7 +716,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: An `edit` of a companion who is not on the caller's list ("That companion is not on your list.").
+          description: An `edit` or a `remove` of a companion who is not on the caller's list ("That companion is not on your list.").
           content:
             application/problem+json:
               schema:
@@ -887,6 +902,15 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
           description: The caller has no client record. `detail` is "No client record for this account."
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: |
+            The client has sent 5 requests in the last hour or 20 in the last 24 hours (BRD
+            §6.5). Nothing was made. `detail` is the sentence to show. A repeat of a `tripId`
+            that already went in is the 400 above instead, whatever the count.
           content:
             application/problem+json:
               schema:
@@ -1228,7 +1252,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AgentSettingsResponse'
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400':
+          description: |
+            The request failed validation. For `save_time_off`, an automatic reply that
+            looks like it holds a payment card number is refused and never stored (CLAUDE.md
+            rule 1); `detail` is the sentence to show the advisor.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }

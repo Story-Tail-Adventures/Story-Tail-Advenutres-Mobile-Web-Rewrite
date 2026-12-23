@@ -58,10 +58,6 @@ type platformUserRow struct {
 	Account  json.RawMessage `json:"account"`
 }
 
-type accountRow struct {
-	LockedAt *string `json:"locked_at"`
-}
-
 // RequireUser is requireUser: the verified caller resolved to their platform_user row.
 //
 // 401 "Could not resolve the caller." when the lookup fails; 403 "This account has no
@@ -132,17 +128,21 @@ func RequireUser(d *Deps, r *http.Request) (*caller.Context, error) {
 }
 
 // lockedAt reads account.locked_at from the embedded resource, which PostgREST returns as an
-// object (or, for a to-many shape, an array).
+// object (or, for a to-many shape, an array of one).
+//
+// FAIL CLOSED: only a locked_at that is there and null means "not locked". Every platform_user
+// has an account, so any other shape is a reply we do not understand, and it reads as on hold.
 func lockedAt(raw json.RawMessage) bool {
-	var a accountRow
-	if json.Unmarshal(raw, &a) == nil {
-		return a.LockedAt != nil
+	var one map[string]json.RawMessage
+	if json.Unmarshal(raw, &one) != nil {
+		var many []map[string]json.RawMessage
+		if json.Unmarshal(raw, &many) != nil || len(many) != 1 {
+			return true
+		}
+		one = many[0]
 	}
-	var arr []accountRow
-	if json.Unmarshal(raw, &arr) == nil && len(arr) > 0 {
-		return arr[0].LockedAt != nil
-	}
-	return false
+	v, ok := one["locked_at"]
+	return !ok || string(v) != "null"
 }
 
 // decodeClaims reads a JWT's payload without checking it: only ever called on a token

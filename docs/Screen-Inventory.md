@@ -721,6 +721,7 @@ from one network address gets a calm "Please try again a little later".
 **Phase note (2026-09-09):** this screen created a *lead* until BRD §6.5 was amended. It now
 writes a Trip directly, which means it is reachable only by a signed-in client — the sign-up
 gate (2.0.6) sits in front of it rather than beside it.
+**Limit (2026-12-22):** at most 5 requests an hour and 20 a day per client (BRD §6.5). Past it the form shows the server's sentence and keeps what was typed.
 **Primary elements:** Trip name (auto-suggested); destinations summary; dates; travelers; preferences notes; preferred contact method; budget confirmation; items to include from favorites; "Submit" CTA.
 **Key actions:** Review pre-filled context; add notes; submit.
 **Entry points:** Property Detail CTA; Favorites; Search Results "Request quote".

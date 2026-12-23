@@ -8,12 +8,57 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/api/apitest"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/carddigits/cardtest"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/js"
+	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/message"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/domain/problem"
 	"github.com/Story-Tail-Adventures/Story-Tail-Advenutres-Mobile-Web-Rewrite/web/internal/uuid"
 )
 
 var now = time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+
+const (
+	docA = "0195a2c0-0000-7000-8000-00000000000a"
+	docB = "0195a2c0-0000-7000-8000-00000000000b"
+	docC = "0195a2c0-0000-7000-8000-00000000000c"
+)
+
+func TestTripMessageRefusesCardNumber(t *testing.T) {
+	d, reached := apitest.SignedInClient(t, now, nil)
+	for _, f := range cardtest.Forms() {
+		_, err := apitest.Post(Func, d, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+f.Text+`"}`)
+		if p, ok := problem.As(err); !ok || p.Status != 400 || p.Detail != message.CardNumberRefusal {
+			t.Errorf("%s: got %v", f.Name, err)
+		}
+	}
+	if len(*reached) != 0 {
+		t.Errorf("a refused message reached the database: %d calls", len(*reached))
+	}
+
+	// Numbers that pass Luhn by chance and are plainly not a card still go through.
+	pass := cardtest.Number("1", 14)
+	for name, text := range map[string]string{
+		"ticket":           "Ticket " + cardtest.Number("016", 13),
+		"two phones":       pass[:3] + "-" + pass[3:6] + "-" + pass[6:10] + " " + pass[10:],
+		"a date and times": pass[:2] + "-" + pass[2:4] + "-" + pass[4:8] + " " + pass[8:10] + "." + pass[10:12] + " - " + pass[12:],
+	} {
+		if _, err := parse(body(t, `{"messageId":"`+uuid.NewAt(now)+`","body":"`+text+`"}`), now); err != nil {
+			t.Errorf("%s was refused: %v", name, err)
+		}
+	}
+}
+
+func TestAttachmentIdsMustBeUUIDs(t *testing.T) {
+	d, reached := apitest.SignedInClient(t, now, nil)
+	for _, bad := range []string{"", "a", docA + ",x", docA + `)`, "null"} {
+		_, err := apitest.Post(Func, d, `{"messageId":"`+uuid.NewAt(now)+`","body":"hi","attachmentDocumentIds":["`+docB+`","`+bad+`"]}`)
+		wantDetail(t, err, 400, "attachmentDocumentIds must be document ids.")
+	}
+	if len(*reached) != 0 {
+		t.Errorf("a refused message reached the database: %v", *reached)
+	}
+}
 
 func body(t *testing.T, s string) js.Value {
 	t.Helper()
@@ -75,14 +120,14 @@ func TestParseRefusals(t *testing.T) {
 
 func TestParseAccepts(t *testing.T) {
 	id := uuid.NewAt(now.Add(-59 * time.Minute))
-	got, err := parse(body(t, `{"messageId":"`+id+`","body":"  hello  ","attachmentDocumentIds":["b","a","b","c","a"]}`), now)
+	got, err := parse(body(t, `{"messageId":"`+id+`","body":"  hello  ","attachmentDocumentIds":["`+docB+`","`+docA+`","`+docB+`","`+docC+`","`+docA+`"]}`), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.MessageID != id || got.Body != "hello" || got.TripGiven || got.TripID != nil || got.ConversationID != nil {
 		t.Errorf("got %+v", got)
 	}
-	if !reflect.DeepEqual(got.Attachments, []string{"b", "a", "c"}) {
+	if !reflect.DeepEqual(got.Attachments, []string{docB, docA, docC}) {
 		t.Errorf("attachments %v", got.Attachments)
 	}
 
