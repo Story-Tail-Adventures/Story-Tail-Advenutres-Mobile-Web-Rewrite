@@ -56,6 +56,8 @@ type fakeSupa struct {
 	// displayName and timeZone on platform_user.
 	displayName string
 	timeZone    string
+	// ownRowReads counts the reads of platform_user.
+	ownRowReads int
 	// rpc maps a read's name to its JSON reply; failing names answer 500.
 	rpc     map[string]string
 	failing map[string]bool
@@ -101,11 +103,9 @@ func (f *fakeSupa) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/rest/v1/platform_user":
 		// Through matching, so a read that forgot its filter cannot pass here. The rows
 		// carry account_id, which is the column platform_user is scoped by.
-		sel := r.URL.Query().Get("select")
-		rows := []map[string]any{{"account_id": "u-gyasi", "display_name": f.displayName, "time_zone": f.timeZone}}
-		if strings.Contains(sel, "role") {
-			rows = []map[string]any{{"account_id": "u-gyasi", "role": f.role, "onboarding_step": nil, "onboarding_completed_at": "2026-01-01T00:00:00Z"}}
-		}
+		f.ownRowReads++
+		rows := []map[string]any{{"account_id": "u-gyasi", "role": f.role, "onboarding_step": nil, "onboarding_completed_at": "2026-01-01T00:00:00Z",
+			"display_name": f.displayName, "time_zone": f.timeZone}}
 		_ = json.NewEncoder(w).Encode(matching(rows, r.URL.Query()))
 	case strings.HasPrefix(r.URL.Path, "/rest/v1/rpc/"):
 		name := strings.TrimPrefix(r.URL.Path, "/rest/v1/rpc/")

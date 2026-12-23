@@ -39,6 +39,12 @@ type Status struct {
 	CompletedAt string
 	// Step is the wizard cursor: empty before it starts and after it finishes.
 	Step string
+	// ID is the platform_user id, and DisplayName and TimeZone are what the shells show the
+	// caller by. They ride on this one read so no page asks for the same row again. Each is
+	// empty when the column is.
+	ID          string
+	DisplayName string
+	TimeZone    string
 }
 
 // asRole falls back to the least privileged shell for a value this code does not know.
@@ -54,6 +60,9 @@ type statusRow struct {
 	Role                  string  `json:"role"`
 	OnboardingStep        *string `json:"onboarding_step"`
 	OnboardingCompletedAt *string `json:"onboarding_completed_at"`
+	ID                    *string `json:"id"`
+	DisplayName           *string `json:"display_name"`
+	TimeZone              *string `json:"time_zone"`
 }
 
 // LoadStatus reads the caller's own platform_user row (platform_user_self_select). It
@@ -62,7 +71,7 @@ type statusRow struct {
 // timed out is worse than the alternative. Only the error's kind is logged, never the row.
 func LoadStatus(ctx context.Context, c *supa.Client, accessToken string, log *slog.Logger) *Status {
 	row, found, err := supa.MaybeOne[statusRow](ctx, c, accessToken, "platform_user",
-		supa.Q().Select("role,onboarding_step,onboarding_completed_at"))
+		supa.Q().Select("role,onboarding_step,onboarding_completed_at,id,display_name,time_zone"))
 	if err != nil {
 		log.Warn("onboarding status read failed", "err", err)
 		return nil
@@ -71,14 +80,19 @@ func LoadStatus(ctx context.Context, c *supa.Client, accessToken string, log *sl
 		return nil
 	}
 	role := asRole(row.Role)
-	s := &Status{Role: role, IsClient: role == RoleClient}
-	if row.OnboardingCompletedAt != nil {
-		s.CompletedAt = *row.OnboardingCompletedAt
+	return &Status{
+		Role: role, IsClient: role == RoleClient,
+		CompletedAt: text(row.OnboardingCompletedAt), Step: text(row.OnboardingStep),
+		ID: text(row.ID), DisplayName: text(row.DisplayName), TimeZone: text(row.TimeZone),
 	}
-	if row.OnboardingStep != nil {
-		s.Step = *row.OnboardingStep
+}
+
+// text reads an optional column: a null is "".
+func text(v *string) string {
+	if v == nil {
+		return ""
 	}
-	return s
+	return *v
 }
 
 // WelcomeRoute is the wizard's cover page (WIZARD_STEPS[0]).
