@@ -154,6 +154,13 @@ EDITS = [
     ("missing.go", None, "x", "y", False, ALLOWED),
 ]
 
+# An old_string that is not text. The new text must still be checked, on a file that exists.
+ODD_OLD = [
+    ("a number", 5), ("zero", 0), ("a list", ["x"]), ("an empty list", []),
+    ("an object", {"x": 1}), ("an empty object", {}), ("true", True), ("false", False),
+    ("null", None),
+]
+
 # Text that is slow for a careless pattern. Each is repeated to 200 KB in every file type.
 SLOW = [
     "@SerialName(", "a", "A", "aB", "a-", "- ", "{ a ", "; " + " " * 50, "a, ", '"', "`a", "<",
@@ -207,6 +214,15 @@ def main() -> int:
             edit = {"file_path": target, "old_string": old, "new_string": new, "replace_all": every}
             got, _ = run(json.dumps({"cwd": folder, "tool_input": edit}))
             check(f"Edit of {name}: {old!r} to {new!r}", got == want, f"want {want}, got {got}")
+
+        target = os.path.join(folder, "odd.sql")
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("SELECT 1;\n")
+        for label, old in ODD_OLD:
+            for new, want in ((SQL, BLOCKED), ("SELECT 2;", ALLOWED)):
+                edit = {"file_path": target, "old_string": old, "new_string": new}
+                got, _ = run(json.dumps({"cwd": folder, "tool_input": edit}))
+                check(f"old_string is {label}, new text {new!r}", got == want, f"want {want}, got {got}")
 
     for path in TYPES:
         worst, culprit = 0.0, ""

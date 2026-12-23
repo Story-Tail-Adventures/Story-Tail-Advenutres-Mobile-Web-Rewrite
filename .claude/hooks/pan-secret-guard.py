@@ -234,11 +234,11 @@ def card_name_in(rel: str, content: str) -> str | None:
 def changed_lines(target: str, tool_input: dict) -> str:
     """
     The full lines an Edit changes, as they will read afterwards. Empty if that cannot be
-    worked out (not an Edit, file unreadable, old text not found); the caller always checks
-    the new fragment as well.
+    worked out (not an Edit, file unreadable, old text not found or not text); the caller
+    always checks the new fragment as well.
     """
     old, new = tool_input.get("old_string"), tool_input.get("new_string") or ""
-    if not old:
+    if not old or not isinstance(old, str):
         return ""
     try:
         if os.path.getsize(target) > 20_000_000:
