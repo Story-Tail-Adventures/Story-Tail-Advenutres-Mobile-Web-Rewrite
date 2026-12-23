@@ -1088,8 +1088,8 @@ gate (2.0.6) sits in front of it rather than beside it.
 > `client.email` only when that still equals the old account email, since a pre-created client
 > may carry an address the agent set deliberately.
 >
-> *(2026-12-22)* `handle_user_email_changed()` now fires there and clears the password and
-> sessions (Data-Model §5.1.1). It does not mirror the address: that part is still owed.
+> *(2026-12-22)* `handle_user_email_changed()` now fires there and clears the password,
+> the sessions and any sign-in linked from another provider (Data-Model §5.1.1). It does not mirror the address: that part is still owed.
 >
 > **Reuse 2.1.10 rather than growing a second rule set.** This screen is the same fields as
 > Profile Completion plus DOB and emergency contact, and `onboarding-profile` already gates

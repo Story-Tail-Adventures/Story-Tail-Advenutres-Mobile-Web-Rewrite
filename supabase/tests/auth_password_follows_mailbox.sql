@@ -178,6 +178,83 @@ SELECT pg_temp.assert(
     AND pg_temp.password_works('0c01a000-0000-7000-8000-0000000000b7', pg_temp.pw('invited-own-66')),
     'an accepted invite keeps its record and the password set on acceptance');
 
+-- The first proof clears an invited login's password as well. Set after the binding, so that only
+-- the proof itself can clear it.
+INSERT INTO public.client (id, agent_id, first_name, last_name, email) VALUES
+    ('0c01a000-0000-7000-8000-0000000000a8', :agent, 'Ravi', 'Stone', 'invited.two@example.com');
+SELECT pg_temp.signup('0c01a000-0000-7000-8000-0000000000b9', 'invited.two@example.com', '');
+UPDATE auth.users SET invited_at = now() WHERE id = '0c01a000-0000-7000-8000-0000000000b9';
+SELECT pg_temp.assert(public.account_admin_bind_invite(
+    :agent, (SELECT id FROM public.platform_user WHERE agent_id = :agent LIMIT 1), public.uuid_v7(),
+    '0c01a000-0000-7000-8000-0000000000a8', '0c01a000-0000-7000-8000-0000000000b9') = 'bound',
+    'fixture: a second invite binds');
+SELECT pg_temp.set_password('0c01a000-0000-7000-8000-0000000000b9', pg_temp.pw('before-accept'));
+SELECT pg_temp.open_session('0c01a000-0000-7000-8000-0000000000b9');
+SELECT pg_temp.confirm('0c01a000-0000-7000-8000-0000000000b9');
+SELECT pg_temp.assert(
+    NOT pg_temp.password_works('0c01a000-0000-7000-8000-0000000000b9', pg_temp.pw('before-accept'))
+    AND pg_temp.sessions('0c01a000-0000-7000-8000-0000000000b9') = 0
+    AND pg_temp.client_of('0c01a000-0000-7000-8000-0000000000b9') = '0c01a000-0000-7000-8000-0000000000a8',
+    'R1: the first proof of an invited login clears its password and keeps its record');
+
+-- ── R1 for advisors and admins ───────────────────────────────────────────────────
+
+CREATE OR REPLACE FUNCTION pg_temp.first_proof_clears(p_account uuid, p_role public.user_role)
+RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE public.platform_user SET role = p_role WHERE account_id = p_account;
+    UPDATE auth.users SET email_confirmed_at = NULL WHERE id = p_account;
+    PERFORM pg_temp.set_password(p_account, pg_temp.pw(p_role::text));
+    PERFORM pg_temp.confirm(p_account);
+    RETURN (SELECT role FROM public.platform_user WHERE account_id = p_account) = p_role
+       AND NOT pg_temp.password_works(p_account, pg_temp.pw(p_role::text));
+END;
+$$;
+SELECT account_id AS staff FROM public.platform_user WHERE agent_id = :agent LIMIT 1 \gset
+SELECT pg_temp.assert(pg_temp.first_proof_clears(:'staff', 'admin'), 'R1: the first proof clears an admin''s password');
+SELECT pg_temp.assert(pg_temp.first_proof_clears(:'staff', 'agent'), 'R1: the first proof clears an advisor''s password');
+
+-- ── A login that does not exist is an error, never a quiet yes ───────────────────
+
+CREATE OR REPLACE FUNCTION pg_temp.refuses_unknown() RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM public.clear_login_password(gen_random_uuid());
+    RETURN false;
+EXCEPTION WHEN raise_exception THEN
+    RETURN SQLERRM LIKE 'clear_login_password: no login %';
+END;
+$$;
+SELECT pg_temp.assert(pg_temp.refuses_unknown(), 'clearing a login that does not exist raises');
+
+-- ── The role that owns the functions sees every row ──────────────────────────────
+
+CREATE ROLE zz_rls_member NOLOGIN;
+CREATE ROLE zz_rls_bypass NOLOGIN BYPASSRLS;
+CREATE TABLE pg_temp.rls_off (id int);
+CREATE TABLE pg_temp.rls_on (id int);
+ALTER TABLE pg_temp.rls_on ENABLE ROW LEVEL SECURITY;
+CREATE TABLE pg_temp.rls_forced (id int);
+ALTER TABLE pg_temp.rls_forced ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+SELECT pg_temp.assert(NOT public.role_sees_every_row('zz_rls_member', t::regclass), 'a role that cannot bypass is refused on ' || t)
+  FROM unnest(ARRAY['auth.users', 'auth.sessions', 'auth.identities', 'auth.mfa_factors', 'pg_temp.rls_on', 'pg_temp.rls_forced']) t;
+SELECT pg_temp.assert(public.role_sees_every_row('zz_rls_bypass', t::regclass), 'a role that bypasses is accepted on ' || t)
+  FROM unnest(ARRAY['auth.users', 'pg_temp.rls_on', 'pg_temp.rls_forced']) t;
+SELECT pg_temp.assert(public.role_sees_every_row('zz_rls_member', 'pg_temp.rls_off'), 'with row level security off, any role is accepted');
+SELECT pg_temp.assert(public.role_sees_every_row('supabase_auth_admin', 'auth.users'), 'the table''s owner is accepted when it is not forced');
+GRANT CREATE ON SCHEMA public TO zz_rls_member;
+GRANT zz_rls_member TO CURRENT_USER;
+CREATE TABLE public.zz_rls_owned (id int);
+ALTER TABLE public.zz_rls_owned ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.zz_rls_owned OWNER TO zz_rls_member;
+SELECT pg_temp.assert(NOT public.role_sees_every_row('zz_rls_member', 'public.zz_rls_owned'), 'the owner is refused when it is forced');
+SELECT pg_temp.assert(public.role_sees_every_row(pg_get_userbyid(p.proowner), t::regclass),
+           p.proname || ' sees every row of ' || t)
+  FROM pg_proc p, unnest(ARRAY['auth.users', 'auth.sessions', 'auth.identities', 'auth.mfa_factors']) t
+ WHERE p.pronamespace = 'public'::regnamespace
+   AND p.proname IN ('clear_login_password', 'clear_unproven_login_password', 'handle_user_email_confirmed',
+                     'handle_login_linked_to_client', 'handle_user_email_changed',
+                     'my_login_needs_password', 'clear_existing_client_passwords');
+
 -- ── R5: a record typed in another letter case is the same email ──────────────────
 
 INSERT INTO public.client (id, agent_id, first_name, last_name, email) VALUES
@@ -245,16 +322,33 @@ SELECT pg_temp.signup('0c01a000-0000-7000-8000-0000000000d4', 'first.home@exampl
 SELECT pg_temp.confirm('0c01a000-0000-7000-8000-0000000000d4');
 SELECT pg_temp.set_password('0c01a000-0000-7000-8000-0000000000d4', pg_temp.pw('first-home-92'));
 SELECT pg_temp.open_session('0c01a000-0000-7000-8000-0000000000d4');
+INSERT INTO auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at) VALUES
+    (gen_random_uuid(), 'd4', '0c01a000-0000-7000-8000-0000000000d4', '{}', 'email', now(), now()),
+    (gen_random_uuid(), 'd4-g', '0c01a000-0000-7000-8000-0000000000d4', '{}', 'google', now(), now()),
+    (gen_random_uuid(), 'd4-o', '0c01a000-0000-7000-8000-0000000000d4', '{}', 'other', now(), now()),
+    (gen_random_uuid(), 'd2-g', '0c01a000-0000-7000-8000-0000000000d2', '{}', 'google', now(), now());
+INSERT INTO auth.mfa_factors (id, user_id, factor_type, status, created_at, updated_at) VALUES
+    (gen_random_uuid(), '0c01a000-0000-7000-8000-0000000000d4', 'totp', 'verified', now(), now());
+CREATE OR REPLACE FUNCTION pg_temp.ways_in(p_id uuid) RETURNS text LANGUAGE sql AS $$
+    SELECT coalesce(string_agg(provider, ',' ORDER BY provider), '') FROM auth.identities WHERE user_id = p_id;
+$$;
 UPDATE auth.users SET email = 'First.Home@example.com' WHERE id = '0c01a000-0000-7000-8000-0000000000d4';
 SELECT pg_temp.assert(
     pg_temp.password_works('0c01a000-0000-7000-8000-0000000000d4', pg_temp.pw('first-home-92'))
-    AND pg_temp.sessions('0c01a000-0000-7000-8000-0000000000d4') = 1,
+    AND pg_temp.sessions('0c01a000-0000-7000-8000-0000000000d4') = 1
+    AND pg_temp.ways_in('0c01a000-0000-7000-8000-0000000000d4') = 'email,google,other',
     'the same address in another letter case changes nothing');
 UPDATE auth.users SET email = 'second.home@example.com' WHERE id = '0c01a000-0000-7000-8000-0000000000d4';
 SELECT pg_temp.assert(
     NOT pg_temp.password_works('0c01a000-0000-7000-8000-0000000000d4', pg_temp.pw('first-home-92'))
     AND pg_temp.sessions('0c01a000-0000-7000-8000-0000000000d4') = 0,
     'R2: a changed email clears the password and ends the sessions');
+SELECT pg_temp.assert(pg_temp.ways_in('0c01a000-0000-7000-8000-0000000000d4') = 'email',
+    'R2: a changed email removes the identities other than email');
+SELECT pg_temp.assert((SELECT count(*) FROM auth.mfa_factors WHERE user_id = '0c01a000-0000-7000-8000-0000000000d4') = 1,
+    'R2: a changed email keeps the MFA factor');
+SELECT pg_temp.assert(pg_temp.ways_in('0c01a000-0000-7000-8000-0000000000d2') = 'google',
+    'R2: another login''s identities are untouched');
 
 -- ── Does my login need a password? ───────────────────────────────────────────────
 
@@ -271,17 +365,17 @@ BEGIN
 END;
 $$;
 INSERT INTO auth.identities (id, provider_id, user_id, identity_data, provider, created_at, updated_at) VALUES
-    (gen_random_uuid(), 'd4', '0c01a000-0000-7000-8000-0000000000d4', '{}', 'email', now(), now()),
     (gen_random_uuid(), 'd2', '0c01a000-0000-7000-8000-0000000000d2', '{}', 'email', now(), now()),
     (gen_random_uuid(), 'b5', '0c01a000-0000-7000-8000-0000000000b5', '{}', 'google', now(), now());
 SELECT pg_temp.assert(pg_temp.asks('0c01a000-0000-7000-8000-0000000000d4'), 'an email login with no password needs one');
 SELECT pg_temp.assert(NOT pg_temp.asks('0c01a000-0000-7000-8000-0000000000d2'), 'one that has a password does not');
 SELECT pg_temp.assert(NOT pg_temp.asks('0c01a000-0000-7000-8000-0000000000b5'), 'a Google only login does not');
+SELECT pg_temp.assert(pg_temp.asks('0c01a000-0000-7000-8000-0000000000d1'), 'a login with no identity and no password needs one');
 SELECT pg_temp.assert(NOT pg_temp.asks(gen_random_uuid()), 'an unknown caller gets no');
 SELECT pg_temp.assert(NOT has_function_privilege(r, f, 'EXECUTE'), f || ' is closed to ' || r)
   FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) r,
        unnest(ARRAY['public.clear_login_password(uuid)', 'public.clear_unproven_login_password(uuid)',
-                    'public.clear_existing_client_passwords()']) f;
+                    'public.clear_existing_client_passwords()', 'public.role_sees_every_row(name, regclass)']) f;
 
 -- ── R3: the clean-up of the logins that already existed ──────────────────────────
 
@@ -293,7 +387,18 @@ SELECT account_id AS advisor FROM public.platform_user WHERE agent_id = :agent L
 SELECT pg_temp.set_password(:'advisor', pg_temp.pw('advisor-own-94'));
 SELECT pg_temp.open_session(:'advisor');
 SELECT pg_temp.sessions(:'advisor') AS advisor_sessions \gset
-SELECT pg_temp.assert(public.clear_existing_client_passwords() >= 1, 'R3: the clean-up reports the logins it cleared');
+SELECT count(*) AS identities_before FROM auth.identities \gset
+SELECT count(*) AS factors_before FROM auth.mfa_factors \gset
+SELECT * FROM public.clear_existing_client_passwords() \gset
+SELECT pg_temp.assert(:cleared >= 1, 'R3: the clean-up reports the logins it cleared');
+SELECT pg_temp.assert(:with_other_identity = (SELECT count(DISTINCT pu.id) FROM public.platform_user pu
+    JOIN auth.identities i ON i.user_id = pu.account_id WHERE pu.role = 'client' AND i.provider <> 'email')
+    AND :with_other_identity >= 2, 'R3: it counts client logins with another identity');
+SELECT pg_temp.assert(:with_mfa = (SELECT count(DISTINCT pu.id) FROM public.platform_user pu
+    JOIN auth.mfa_factors f ON f.user_id = pu.account_id WHERE pu.role = 'client')
+    AND :with_mfa >= 1, 'R3: it counts client logins with an MFA factor');
+SELECT pg_temp.assert((SELECT count(*) FROM auth.identities) = :identities_before
+    AND (SELECT count(*) FROM auth.mfa_factors) = :factors_before, 'R3: it removes no identity and no factor');
 SELECT pg_temp.assert(
     NOT pg_temp.password_works('0c01a000-0000-7000-8000-0000000000e1', pg_temp.pw('old-client-93'))
     AND pg_temp.sessions('0c01a000-0000-7000-8000-0000000000e1') = 0,
@@ -304,6 +409,6 @@ SELECT pg_temp.assert(
 SELECT pg_temp.assert(NOT EXISTS (
     SELECT 1 FROM auth.users u JOIN public.platform_user pu ON pu.account_id = u.id
      WHERE pu.role = 'client' AND coalesce(u.encrypted_password, '') <> ''), 'R3: no client login is left with one');
-SELECT pg_temp.assert(public.clear_existing_client_passwords() = 0, 'R3: a second run finds nothing');
+SELECT pg_temp.assert((SELECT cleared FROM public.clear_existing_client_passwords()) = 0, 'R3: a second run finds nothing');
 
 ROLLBACK;
