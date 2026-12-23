@@ -360,7 +360,7 @@ func TestProductionRefusesMixedUpSecrets(t *testing.T) {
 		"anon key changeme":             {[]string{"SUPABASE_ANON_KEY", "changeme"}, "SUPABASE_ANON_KEY", "changeme"},
 		"service key in brackets":       {[]string{"SUPABASE_SERVICE_ROLE_KEY", "<service-role-key>"}, "SUPABASE_SERVICE_ROLE_KEY", "<service"},
 		"service key changeme":          {[]string{"SUPABASE_SERVICE_ROLE_KEY", "changeme"}, "SUPABASE_SERVICE_ROLE_KEY", "changeme"},
-		"prefix and a placeholder":      {[]string{"SUPABASE_SERVICE_ROLE_KEY", "sb_secret_your-secret-key-goes-here-please"}, "SUPABASE_SERVICE_ROLE_KEY", "goes-here"},
+		"prefix and a placeholder":      {[]string{"SUPABASE_SERVICE_ROLE_KEY", "sb_secret_" + "your-secret-key-goes-here-please"}, "SUPABASE_SERVICE_ROLE_KEY", "goes-here"},
 		"prefix and brackets":           {[]string{"SUPABASE_ANON_KEY", "sb_publishable_<paste-the-rest-of-it-here>"}, "SUPABASE_ANON_KEY", "paste"},
 		"prefix and x's":                {[]string{"SUPABASE_ANON_KEY", "sb_publishable_" + strings.Repeat("x", 31)}, "SUPABASE_ANON_KEY", "xxxx"},
 		"prefix alone":                  {[]string{"SUPABASE_ANON_KEY", "sb_publishable_"}, "SUPABASE_ANON_KEY", "sb_publishable_\n"},
