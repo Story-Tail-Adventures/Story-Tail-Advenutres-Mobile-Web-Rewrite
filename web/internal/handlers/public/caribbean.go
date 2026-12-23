@@ -30,7 +30,7 @@ func caribbeanRepeats() map[string][]string {
 
 func (s *site) caribbean(tmpl *page.Template) http.HandlerFunc {
 	const topic = content.Caribbean
-	return func(w http.ResponseWriter, r *http.Request) {
+	return s.keep(caribbeanPath, func(r *http.Request) *page.Doc {
 		// The hero line and the catalog note carry registry claims, so they are built here
 		// rather than typed into the page.
 		heroSub := s.cat.Claim("islandsPlannedAll") + " The hard part isn't finding a good week — it's choosing which good one."
@@ -77,6 +77,6 @@ func (s *site) caribbean(tmpl *page.Template) http.HandlerFunc {
 		message := search.InquiryHref(search.GuestInquiryContext{Source: "topic", Topic: topic})
 		fillClosingCta(d, "overwater", quote, message)
 		fillStickyCta(d, quote, browse)
-		s.render(w, d)
-	}
+		return d
+	})
 }

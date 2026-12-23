@@ -38,7 +38,7 @@ func cruisesRepeats() map[string][]string {
 
 func (s *site) cruises(tmpl *page.Template) http.HandlerFunc {
 	const topic = content.Cruises
-	return func(w http.ResponseWriter, r *http.Request) {
+	return s.keep(cruisesPath, func(r *http.Request) *page.Doc {
 		trips := search.TripsForTopic(s.cat.Trips, topic)
 		total := search.CountByTopic(s.cat.Trips, topic)
 
@@ -73,6 +73,6 @@ func (s *site) cruises(tmpl *page.Template) http.HandlerFunc {
 		message := search.InquiryHref(search.GuestInquiryContext{Source: "topic", Topic: topic})
 		fillClosingCta(d, "cruiseShip", quote, message)
 		fillStickyCta(d, quote, browse)
-		s.render(w, d)
-	}
+		return d
+	})
 }
