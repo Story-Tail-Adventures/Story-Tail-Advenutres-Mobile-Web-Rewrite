@@ -35,7 +35,7 @@ var confirmSpec = page.Spec{
 var confirmText = map[string]struct{ title, sub, button string }{
 	"recovery":  {"Choose a new password", "One tap and you can set a new password.", "Continue"},
 	"magiclink": {"Sign in", "One tap and you're in. No password needed.", "Sign me in"},
-	"invite":    {"Welcome to your trips", "One tap opens your plans, messages and travel documents.", "Open my trips"},
+	"invite":    {"Welcome to your trips", "Choose a password, and your plans, messages and travel documents are right there.", "Open my trips"},
 }
 
 const (
@@ -118,7 +118,7 @@ func (a *area) mountConfirm(rt *gate.Router) error {
 		if typ == "recovery" {
 			a.recovery.confirmed(tok) // a reset link: no current password needed
 		}
-		web.SeeOther(w, r, next)
+		web.SeeOther(w, r, a.afterLink(r, tok, next))
 	}))
 	return nil
 }

@@ -242,6 +242,7 @@ from one network address gets a calm "Please try again a little later".
 
 #### 2.1.1 Login Screen
 **Purpose:** Authenticate a returning client.
+**Wrong password:** one answer whether or not the account exists, saying a new password can be chosen, with a link to 2.1.4.
 **Primary elements:** Story-Tail branded header; email field; password field; "Sign in" CTA; "Sign in with Google" button (no Apple button: ruled out 2026-12-23, BRD §6.1); "Forgot password?" link; "Create an account" link; legal footer.
 **Key actions:** Sign in with credentials; sign in with social; navigate to registration or password reset.
 **Entry points:** App launch; logged-out web visit; deep link to an authenticated screen.
@@ -251,6 +252,7 @@ from one network address gets a calm "Please try again a little later".
 **Purpose:** Create a new client account.
 **Primary elements:** Story-Tail branded header; first name; last name; email; password (with strength meter); password confirmation; checkbox for terms of service and privacy policy; "Create account" CTA; "Sign up with Google" (no Apple button: ruled out 2026-12-23, BRD §6.1); link to existing-account sign-in.
 **Key actions:** Submit registration; sign up via social provider; review terms.
+**The password typed here is not the one they keep:** *(2026-12-22)* it is cleared when the email is confirmed, and they choose their password then (2.1.5). The "check your email" panel says so.
 **Entry points:** Login screen "Create an account" link; marketing site CTAs; referral links from agent.
 **Related screens:** Email Verification, Welcome / First Login.
 
@@ -258,6 +260,7 @@ from one network address gets a calm "Please try again a little later".
 **Purpose:** Confirm the client owns the email address they registered with.
 **Primary elements:** Confirmation message ("We sent a link to your email"); resend link CTA; help text; option to update email address.
 **Key actions:** Resend verification email; update email; sign out.
+**After the link:** *(2026-12-22)* on the web the link signs them in and leads straight to "Choose your password" (2.1.5). It has to be opened in the browser that signed up; in another one the email is confirmed but the visitor lands on sign-in, with a line pointing to "Forgot?". A phone sign-up's link always opens the website, never the app, so the phone screen explains the way through the website's "Forgot?".
 **Entry points:** Post-registration; after an unverified user tries to access a sensitive feature.
 **Related screens:** Login, Welcome.
 
@@ -272,9 +275,10 @@ from one network address gets a calm "Please try again a little later".
 **Purpose:** Set a new password from a reset link.
 **Primary elements:** New password field; confirm password; strength meter; "Update password" CTA. A "Current password" field comes first when the visitor did not arrive by a reset link (see below).
 **Who may change it:** *(Ruled 2026-12-22.)* Setting a new password asks for the current password, unless the session came from a reset link. On the web the server decides that from the auth server's own record of how the session began, never from a cookie or the address bar. A reset link counts for ten minutes, for one change, and only in the session it opened; it still counts after the second factor. Any other signed-in session must type the current password, and nothing changes until it is right. After five wrong tries in fifteen minutes on one account, the form stops checking and points to the reset link.
-**No password yet, or forgotten:** the same form has an "Email me a reset link instead" button. It mails the link to the account's own address and keeps the person signed in, which is the way through for somebody who joined with Google or an invite. No signed-in screen links here today.
+**No password yet, or forgotten:** the same form has an "Email me a reset link instead" button. It mails the link to the account's own address and keeps the person signed in, which is the way through for somebody who joined with Google. No signed-in screen links here today.
+**First password:** *(2026-12-22)* a login that signs in by email and has no password yet (Data-Model §5.1.1) sees "Choose your password" with no current password to give, and goes on to where they were headed once it is saved. Both places a link finishes, `/auth/confirm` and `/auth/callback`, send such a login here first. Whether it has a password is the database's answer about the caller's own login, never something in the form, the address or a cookie; with no answer, the form asks for the current one.
 **Key actions:** Set new password.
-**Entry points:** Tapping the reset link from email.
+**Entry points:** Tapping the reset link from email; any other emailed link, for a login with no password yet.
 **Related screens:** Login.
 
 #### 2.1.6 MFA Setup Screen
@@ -1083,6 +1087,9 @@ gate (2.0.6) sits in front of it rather than beside it.
 > onto the wrong client row. A mirroring trigger ships with this screen. It should update
 > `client.email` only when that still equals the old account email, since a pre-created client
 > may carry an address the agent set deliberately.
+>
+> *(2026-12-22)* `handle_user_email_changed()` now fires there and clears the password,
+> the sessions and any sign-in linked from another provider (Data-Model §5.1.1). It does not mirror the address: that part is still owed.
 >
 > **Reuse 2.1.10 rather than growing a second rule set.** This screen is the same fields as
 > Profile Completion plus DOB and emergency contact, and `onboarding-profile` already gates
@@ -3428,7 +3435,7 @@ These tools let the agent help less-technical clients with login issues.
 >   magic link still works for them.
 > - **3.9.4 Verify email**: requires a written note of how the advisor confirmed it (at least
 >   20 characters), kept in the audit row, which is written before GoTrue is called. Refused
->   when the sign-in address and the record's address differ. **Refused when the email matches a DIFFERENT client
+>   when the sign-in address and the record's address differ. Confirming clears a password typed at sign-up (Data-Model §5.1.1), so the dialog tells the advisor to send a reset next. **Refused when the email matches a DIFFERENT client
 >   record**: confirming an email fires the adoption trigger, which would bind this sign-in to
 >   that other record and its trips. The refusal points to Merge.
 > - **3.9.5 Lock** needs a reason (kept in `account.locked_reason`, never shown to the client).

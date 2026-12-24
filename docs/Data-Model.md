@@ -244,13 +244,14 @@ routinely creates a Client record — and starts planning a trip against it — 
 traveler has an account (§6.1). Connecting the two is the "auto-match notice if the
 platform detects existing records by email" in Screen Inventory 2.1.13.
 
-*When* that connection is made is a security decision, and it is not at sign-up. Two
-triggers, not one:
+*When* that connection is made is a security decision, and it is not at sign-up, so the
+work is split across triggers:
 
 | Trigger | Fires on | Does |
 |---|---|---|
 | `handle_new_user()` | `AFTER INSERT ON auth.users` | Creates `account`, a **fresh** `client`, and `platform_user` |
-| `handle_user_email_confirmed()` | `AFTER UPDATE OF email_confirmed_at`, `NULL` → non-null | Repoints `platform_user.client_id` at the pre-created Client and disposes of the fresh one |
+| `handle_user_email_confirmed()` | `AFTER UPDATE OF email_confirmed_at`, `NULL` → non-null | Clears any password set before the confirmation (2026-12-22). Repoints `platform_user.client_id` at the pre-created Client and disposes of the fresh one |
+| `handle_user_email_changed()` | `AFTER UPDATE OF email`, another address | Clears the password, ends the sessions and removes every sign-in identity other than `email` (2026-12-22) |
 
 An INSERT into `auth.users` happens the instant somebody types an address into a form.
 Nobody has demonstrated they can read mail sent there. Adopting the pre-created record at
@@ -267,9 +268,41 @@ confirmations off, GoTrue confirms the address itself milliseconds after the ins
 transition stops meaning anything. `.github/scripts/check_auth_config.py` fails the build if
 that setting is ever flipped.
 
-Two further rules keep the match itself safe. It requires exact `citext` email equality,
-never a fuzzy name match, because attaching a stranger's trips to an account is far worse
-than making someone type an invite code. And it requires the Client to be unclaimed — no
+**A password never outlives a change in which mailbox the login has proven (2026-12-22).** The
+link in the mail is what proves a mailbox, so only a password set after it counts:
+
+| When | What happens | Where |
+|---|---|---|
+| The email is proven for the first time, by any route (sign-up link, sign-in link, reset link, invite, an advisor's manual verify, a social identity) | The password is cleared and any session ends, in the same transaction, for every login | `handle_user_email_confirmed()` |
+| `auth.users.email` changes to another address (letter case aside) | The same, and every sign-in identity other than `email` (Google, say) is removed too. The link that finished the change opens a new session | `handle_user_email_changed()` |
+| A login whose email is not proven yet is pointed at another Client | The same, right then. A proven login keeps its password | Trigger `platform_user_client_linked`, so the match above, a merge (§3.9.7) and an invite code (§6.7) are all covered |
+| Once, when this shipped | Every `client` login that had a password had it cleared and its sessions ended. Advisor and admin logins were not touched, and no identity was removed | `clear_existing_client_passwords()` |
+
+Opening the link still signs the traveler in, and they choose a password from there (Screen
+2.1.5). `my_login_needs_password()` answers, for the caller's own login only, whether it signs in
+by email and has no password (a login with no identity at all counts, since a mail link is its only
+way in). A social sign-in has no password and loses nothing. An access token
+issued before a clearing still reads until it expires (an hour at most), but cannot set a password,
+because its session is gone. A login made by hand with a password and an unproven email loses that
+password when the email is confirmed, advisors included. A login made by hand with a password and
+"auto confirm" in the same step ends up with no password at all, because making it and confirming it
+are one step: send that person a reset link before their first sign-in.
+
+**A changed email leaves one way in: the new mailbox.** The rule covers more than the password. An
+identity from another sign-in provider, such as Google, belongs to whoever linked it before the
+change, so it goes too, and the person can link theirs again. MFA factors stay: a factor is a second step asked
+for after signing in, never a way in by itself, and removing one would make the login weaker. The
+one-time clean-up removes no identity, because plenty of travelers only ever use Google. It prints
+three numbers instead: the logins it cleared, the client logins with an identity other than
+`email`, and the client logins with an MFA factor.
+
+**The functions above can only do this if they see every row in `auth`.** Row level security is on
+for those tables, so the migration first checks that the role that owns the functions gets past it
+(`role_sees_every_row()`), and applies nothing if it does not.
+
+Two further rules keep the match itself safe. It requires `citext` email equality
+(the whole address, letter case ignored), never a fuzzy name match, because attaching a
+stranger's trips to an account is far worse than making someone type an invite code. And it requires the Client to be unclaimed — no
 `platform_user` pointing at it — so a second sign-up on a shared address cannot take over a
 Client already bound to somebody's account. Where two or more unclaimed rows match, nothing
 is adopted: duplicates are a real state (Screen 3.9.7 exists to merge them) and guessing
@@ -895,7 +928,8 @@ left, if the database can still take it. Rows moved to the invited Client before
 there until that retry; moving everything in one SQL transaction is open.
 
 Redemption is only ever performed by an Edge Function running as the service role. It
-rewrites `platform_user.client_id`, which changes what an account can see, so it is a
+rewrites `platform_user.client_id`, which changes what an account can see (and clears the
+password of a login whose email is not proven yet, §5.1.1), so it is a
 mutation on the `client` blast radius and rule 3 applies in full.
 
 ---
